@@ -4,6 +4,10 @@ export interface ReadestRuntimeConfig {
   apiBaseUrl?: string;
   objectStorageType?: string;
   storageFixedQuota?: number;
+  signupEnabled?: boolean;
+  emailChangeRequiresConfirmation?: boolean;
+  syncMaxRecords?: number;
+  syncMaxBodyBytes?: number;
 }
 
 declare global {

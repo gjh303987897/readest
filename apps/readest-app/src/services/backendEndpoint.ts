@@ -2,7 +2,7 @@ import type { ReadestRuntimeConfig } from '@/services/runtimeConfig';
 
 export const BACKEND_CONNECTION_STORAGE_KEY = 'readest:backend-connection';
 
-export interface BackendConnection {
+export interface BackendConnection extends ReadestRuntimeConfig {
   endpoint: string;
   supabaseUrl: string;
   supabaseAnonKey: string;
@@ -97,6 +97,19 @@ export const connectBackendEndpoint = async (
     supabaseAnonKey: config.supabaseAnonKey,
     apiBaseUrl: normalizeBackendEndpoint(config.apiBaseUrl || endpoint),
   };
+  if (typeof config.objectStorageType === 'string') {
+    // Older tiny servers advertised their physical storage instead of the key naming strategy.
+    connection.objectStorageType =
+      config.objectStorageType === 'local' ? 'r2' : config.objectStorageType;
+  }
+  for (const key of ['storageFixedQuota', 'syncMaxRecords', 'syncMaxBodyBytes'] as const) {
+    const value = config[key];
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+      connection[key] = value;
+  }
+  for (const key of ['signupEnabled', 'emailChangeRequiresConfirmation'] as const) {
+    if (typeof config[key] === 'boolean') connection[key] = config[key];
+  }
   persistBackendConnection(connection);
   return connection;
 };

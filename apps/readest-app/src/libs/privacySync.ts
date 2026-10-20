@@ -2,7 +2,7 @@ import { getAPIBaseUrl } from '@/services/environment';
 import { isEncryptedPrivacyEnvelope } from '@/services/privacyService';
 import type { PrivacyCloudRecord } from '@/store/privacyStore';
 import { getAccessToken } from '@/utils/access';
-import { fetchWithTimeout } from '@/utils/fetch';
+import { fetchWithTimeout, getResponseError } from '@/utils/fetch';
 
 const getPrivacySyncEndpoint = () => `${getAPIBaseUrl()}/privacy-sync`;
 
@@ -36,8 +36,8 @@ const request = async (method: 'GET' | 'PUT', record?: PrivacyCloudRecord) => {
     },
     15_000,
   );
-  const body = (await response.json()) as { record?: unknown; error?: string };
-  if (!response.ok) throw new Error(body.error || 'Failed to sync privacy settings');
+  if (!response.ok) throw await getResponseError(response);
+  const body = (await response.json()) as { record?: unknown };
   return parseRecord(body.record ?? null);
 };
 

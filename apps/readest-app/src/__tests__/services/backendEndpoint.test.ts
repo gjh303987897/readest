@@ -60,6 +60,28 @@ describe('backend endpoint configuration', () => {
     expect(getStoredBackendConnection()).toBeNull();
   });
 
+  it('persists storage, sync limits and account capabilities from the selected server', async () => {
+    const extra = {
+      objectStorageType: 'r2',
+      storageFixedQuota: 1024 ** 3,
+      signupEnabled: false,
+      emailChangeRequiresConfirmation: false,
+      syncMaxRecords: 1000,
+      syncMaxBodyBytes: 2 * 1024 ** 2,
+    };
+    const fetcher = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          supabaseUrl: 'https://reader.example.com',
+          supabaseAnonKey: 'anon',
+          ...extra,
+        }),
+      ),
+    );
+    await connectBackendEndpoint('https://reader.example.com', fetcher);
+    expect(getStoredBackendConnection()).toMatchObject(extra);
+  });
+
   it('provides error codes and status for localized UI messages', async () => {
     expect(() => normalizeBackendEndpoint('ftp://reader.example.com')).toThrowError(
       expect.objectContaining({ code: 'invalidProtocol' }),

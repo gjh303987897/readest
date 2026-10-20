@@ -4,6 +4,7 @@ import { UserPlan } from '@/types/quota';
 import { DEFAULT_STORAGE_QUOTA } from '@/services/constants';
 import { isWebAppPlatform } from '@/services/environment';
 import { getRuntimeConfig } from '@/services/runtimeConfig';
+import { getStoredBackendConnection } from '@/services/backendEndpoint';
 
 interface Token {
   plan: UserPlan;
@@ -21,7 +22,9 @@ export const getStoragePlanData = (token: string) => {
   const purchasedQuota = data['storage_purchased_bytes'] || 0;
   const runtimeConfig = getRuntimeConfig();
   const fixedQuota =
-    runtimeConfig?.storageFixedQuota ?? parseInt(process.env['STORAGE_FIXED_QUOTA'] ?? '0');
+    getStoredBackendConnection()?.storageFixedQuota ??
+    runtimeConfig?.storageFixedQuota ??
+    parseInt(process.env['STORAGE_FIXED_QUOTA'] ?? '0');
   const planQuota = fixedQuota || DEFAULT_STORAGE_QUOTA[plan] || DEFAULT_STORAGE_QUOTA['free'];
   const quota = planQuota + purchasedQuota;
 

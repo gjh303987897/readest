@@ -208,7 +208,7 @@ export function useSync(bookKey?: string) {
       if (op === 'pull' || op === 'both') {
         return pullChanges(
           'books',
-          since ?? lastSyncedAtBooks + 1,
+          since ?? lastSyncedAtBooks,
           setLastSyncedAtBooks,
           setSyncingBooks,
         );

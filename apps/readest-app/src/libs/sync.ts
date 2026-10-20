@@ -1,7 +1,9 @@
 import type { Book, BookConfig, BookDataRecord, BookNote } from '@/types/book';
 import { getAPIBaseUrl } from '@/services/environment';
 import { getAccessToken } from '@/utils/access';
-import { fetchWithTimeout } from '@/utils/fetch';
+import { fetchWithTimeout, getResponseError } from '@/utils/fetch';
+import { getStoredBackendConnection } from '@/services/backendEndpoint';
+import { getRuntimeConfig } from '@/services/runtimeConfig';
 
 const getSyncEndpoint = () => getAPIBaseUrl() + '/sync';
 
@@ -41,7 +43,7 @@ export class SyncClient {
     if (!token) throw new Error('Not authenticated');
 
     const limitParam = limit && limit > 0 ? `&limit=${encodeURIComponent(limit)}` : '';
-    const url = `${getSyncEndpoint()}?since=${encodeURIComponent(since)}&type=${type ?? ''}&book=${book ?? ''}&meta_hash=${metaHash ?? ''}${limitParam}`;
+    const url = `${getSyncEndpoint()}?since=${encodeURIComponent(since)}&type=${type ?? ''}&book=${encodeURIComponent(book ?? '')}&meta_hash=${encodeURIComponent(metaHash ?? '')}${limitParam}`;
     const res = await fetchWithTimeout(
       url,
       {
@@ -53,8 +55,7 @@ export class SyncClient {
     );
 
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(`Failed to pull changes: ${error.error || res.statusText}`);
+      throw await getResponseError(res);
     }
 
     return res.json();
@@ -68,6 +69,43 @@ export class SyncClient {
     const token = await getAccessToken();
     if (!token) throw new Error('Not authenticated');
 
+    const stored = getStoredBackendConnection();
+    const runtime = getRuntimeConfig();
+    const maxRecords = stored?.syncMaxRecords ?? runtime?.syncMaxRecords ?? 1000;
+    const maxBytes = stored?.syncMaxBodyBytes ?? runtime?.syncMaxBodyBytes ?? 2 * 1024 * 1024;
+    const encoder = new TextEncoder();
+    const result: SyncResult = { books: [], configs: [], notes: [] };
+    for (const type of ['books', 'configs', 'notes'] as const) {
+      const prefix = `{"${type}":[`;
+      const overhead = encoder.encode(prefix + ']}').length;
+      let records: string[] = [];
+      let bytes = overhead;
+      const flush = async () => {
+        if (!records.length) return;
+        const response = await this.pushBatch(prefix + records.join(',') + ']}', token);
+        result.books!.push(...(response.books ?? []));
+        result.configs!.push(...(response.configs ?? []));
+        result.notes!.push(...(response.notes ?? []));
+        records = [];
+        bytes = overhead;
+      };
+      for (const record of payload[type] ?? []) {
+        const json = JSON.stringify(record);
+        const size = encoder.encode(json).length;
+        if (overhead + size > maxBytes)
+          throw new Error('A sync record exceeds the server request size limit');
+        if (records.length >= maxRecords || bytes + size + (records.length ? 1 : 0) > maxBytes) {
+          await flush();
+        }
+        bytes += size + (records.length ? 1 : 0);
+        records.push(json);
+      }
+      await flush();
+    }
+    return result;
+  }
+
+  private async pushBatch(body: string, token: string): Promise<SyncResult> {
     const res = await fetchWithTimeout(
       getSyncEndpoint(),
       {
@@ -76,14 +114,13 @@ export class SyncClient {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(payload),
+        body,
       },
       15000,
     );
 
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(`Failed to push changes: ${error.error || res.statusText}`);
+      throw await getResponseError(res);
     }
 
     return res.json();

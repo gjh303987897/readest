@@ -10,6 +10,7 @@ import { ArrowLeft } from 'lucide-react';
 import { BackendEndpointForm } from './components/BackendEndpointForm';
 import type { BackendConnection } from '@/services/backendEndpoint';
 import { getStoredBackendConnection } from '@/services/backendEndpoint';
+import { getRuntimeConfig } from '@/services/runtimeConfig';
 import { useAuth } from '@/context/AuthContext';
 import { useEnv } from '@/context/EnvContext';
 import { useTheme } from '@/hooks/useTheme';
@@ -31,6 +32,7 @@ export default function AuthPage() {
   const { settings, setSettings, saveSettings } = useSettingsStore();
   const [isMounted, setIsMounted] = useState(false);
   const [clientRevision, setClientRevision] = useState(0);
+  const [authView, setAuthView] = useState<'sign_in' | 'forgotten_password'>('sign_in');
   const [initialEndpoint, setInitialEndpoint] = useState('');
   const headerRef = useRef<HTMLDivElement>(null);
 
@@ -53,6 +55,7 @@ export default function AuthPage() {
   }, [clientRevision, login, router]);
 
   const handleConnected = (_connection: BackendConnection) => {
+    setAuthView('sign_in');
     setClientRevision((value) => value + 1);
   };
 
@@ -67,6 +70,9 @@ export default function AuthPage() {
 
   if (!isMounted) return null;
 
+  const signupEnabled =
+    getStoredBackendConnection()?.signupEnabled ?? getRuntimeConfig()?.signupEnabled ?? true;
+
   const redirectTo = isTauriAppPlatform()
     ? 'readest://auth-callback'
     : `${window.location.origin}/auth/callback`;
@@ -77,6 +83,8 @@ export default function AuthPage() {
       <Auth
         key={clientRevision}
         supabaseClient={supabase}
+        view={authView}
+        showLinks={signupEnabled}
         appearance={{ theme: ThemeSupa }}
         theme={isDarkMode ? 'dark' : 'light'}
         magicLink={false}
@@ -114,6 +122,17 @@ export default function AuthPage() {
           },
         }}
       />
+      {!signupEnabled && (
+        <button
+          type='button'
+          className='btn btn-ghost mt-2 w-full'
+          onClick={() => setAuthView(authView === 'sign_in' ? 'forgotten_password' : 'sign_in')}
+        >
+          {authView === 'sign_in'
+            ? _('Forgot your password?')
+            : _('Already have an account? Sign in')}
+        </button>
+      )}
     </div>
   );
 

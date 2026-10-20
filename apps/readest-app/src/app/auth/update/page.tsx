@@ -5,6 +5,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useThemeStore } from '@/store/themeStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { supabase } from '@/utils/supabase';
+import { getStoredBackendConnection } from '@/services/backendEndpoint';
+import { getRuntimeConfig } from '@/services/runtimeConfig';
 
 export default function UpdateEmailPage() {
   const _ = useTranslation();
@@ -37,9 +39,13 @@ export default function UpdateEmailPage() {
       if (updateError) throw updateError;
 
       setMessage(
-        _(
-          'Confirmation email sent! Please check your old and new email addresses to confirm the change.',
-        ),
+        (getStoredBackendConnection()?.emailChangeRequiresConfirmation ??
+          getRuntimeConfig()?.emailChangeRequiresConfirmation ??
+          true)
+          ? _(
+              'Confirmation email sent! Please check your old and new email addresses to confirm the change.',
+            )
+          : _('Email updated successfully.'),
       );
       setEmail('');
     } catch (err) {
