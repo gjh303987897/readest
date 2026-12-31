@@ -2095,6 +2095,7 @@
   "Book download failed": "书籍下载失败",
   "Unable to connect to endpoint": "无法连接到服务器地址",
   "Server endpoint": "服务器地址",
+  "Connect your server endpoint before signing in.": "登录前请先连接您的服务器地址。",
   "Connecting...": "正在连接...",
   "You will be redirected to the login page shortly...": "即将跳转到登录页面...",
   "Go to Login": "前往登录",

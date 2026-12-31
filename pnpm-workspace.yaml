@@ -4,7 +4,7 @@ packages:
   - packages/foliate-js
 
 allowBuilds:
-  '@sentry/cli': set this to true or false
+  '@sentry/cli': false
   core-js: true
   edgedriver: true
   esbuild: true
@@ -12,9 +12,6 @@ allowBuilds:
   protobufjs: true
   sharp: true
   workerd: true
-
-onlyBuiltDependencies:
-  - sharp
 
 overrides:
   glob: '>=11.1.0'

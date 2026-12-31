@@ -57,7 +57,7 @@
     "setup-pdfjs": "pnpm prepare-public-vendor && pnpm copy-pdfjs",
     "setup-jieba": "pnpm prepare-public-vendor && pnpm copy-jieba",
     "setup-vendors": "pnpm setup-pdfjs && pnpm setup-jieba",
-    "build-win-x64": "pnpm icons:generate && dotenv -e .env.tauri.local -- tauri build --target i686-pc-windows-msvc --bundles nsis",
+    "build-win-x64": "pnpm icons:generate && dotenv -e .env.tauri.local -- tauri build --target x86_64-pc-windows-msvc --bundles nsis",
     "build-win-arm64": "pnpm icons:generate && dotenv -e .env.tauri.local -- tauri build --target aarch64-pc-windows-msvc --bundles nsis",
     "build-linux-x64": "pnpm icons:generate && dotenv -e .env.tauri.local -- tauri build --target x86_64-unknown-linux-gnu --bundles appimage",
     "build-macos-universial": "pnpm icons:generate && dotenv -e .env.tauri.local -e .env.apple-nonstore.local -- tauri build -t universal-apple-darwin --bundles dmg",

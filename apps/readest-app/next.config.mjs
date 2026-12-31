@@ -43,11 +43,10 @@ const nextConfig = {
   },
   devIndicators: false,
   experimental: {
-    // Dev caching is on by default since Next 16.1. We deliberately do NOT
-    // enable Turbopack's build cache (turbopackFileSystemCacheForBuild, beta):
-    // a build interrupted mid-compile leaves a partial cache that the next
-    // build mishandles, fanning out workers until it exhausts RAM.
-    turbopackFileSystemCacheForDev: true,
+    // Disable persistent Turbopack dev filesystem cache: across branch switches
+    // or rebases (especially on Windows), stale cache entries can corrupt the
+    // generated dev route manifest and make all non-root routes return 404.
+    turbopackFileSystemCacheForDev: false,
   },
   // Configure assetPrefix or else the server won't properly resolve your assets.
   assetPrefix: '',
@@ -113,17 +112,19 @@ const nextConfig = {
           },
         ],
       },
-      {
-        source: '/_next/static/:path*',
-        headers: [
-          {
-            key: 'Cache-Control',
-            value: isDev
-              ? 'public, max-age=0, must-revalidate'
-              : 'public, max-age=31536000, immutable',
-          },
-        ],
-      },
+      ...(!isDev
+        ? [
+            {
+              source: '/_next/static/:path*',
+              headers: [
+                {
+                  key: 'Cache-Control',
+                  value: 'public, max-age=31536000, immutable',
+                },
+              ],
+            },
+          ]
+        : []),
     ];
   },
 };

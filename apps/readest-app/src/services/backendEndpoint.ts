@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from '@/services/runtimeConfig';
 import type { ReadestRuntimeConfig } from '@/services/runtimeConfig';
 
 export const BACKEND_CONNECTION_STORAGE_KEY = 'readest:backend-connection';
@@ -60,6 +61,22 @@ export const getStoredBackendConnection = (): BackendConnection | null => {
   } catch {
     return null;
   }
+};
+
+export const getConfiguredBackendEndpoint = (): string => {
+  const stored = getStoredBackendConnection();
+  if (stored?.endpoint) return stored.endpoint;
+
+  const runtime = getRuntimeConfig();
+  if (runtime?.supabaseUrl && runtime?.supabaseAnonKey) {
+    return runtime.apiBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  }
+
+  if (process.env['NEXT_PUBLIC_SUPABASE_URL'] && process.env['NEXT_PUBLIC_SUPABASE_ANON_KEY']) {
+    return process.env['NEXT_PUBLIC_API_BASE_URL'] || process.env['NEXT_PUBLIC_SUPABASE_URL'];
+  }
+
+  return '';
 };
 
 const persistBackendConnection = (connection: BackendConnection) => {

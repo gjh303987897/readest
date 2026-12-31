@@ -4,6 +4,7 @@ import {
   BACKEND_CONNECTION_STORAGE_KEY,
   BackendEndpointError,
   connectBackendEndpoint,
+  getConfiguredBackendEndpoint,
   getStoredBackendConnection,
   normalizeBackendEndpoint,
 } from '@/services/backendEndpoint';
@@ -11,6 +12,29 @@ import {
 describe('backend endpoint configuration', () => {
   beforeEach(() => {
     localStorage.clear();
+    delete window.__READEST_RUNTIME_CONFIG;
+  });
+
+  it('returns an empty configured endpoint when no self-hosted backend is configured', () => {
+    expect(getConfiguredBackendEndpoint()).toBe('');
+
+    window.__READEST_RUNTIME_CONFIG = {
+      supabaseUrl: 'https://auth.example.com',
+      supabaseAnonKey: 'anon-key',
+      apiBaseUrl: 'https://api.example.com',
+    };
+    expect(getConfiguredBackendEndpoint()).toBe('https://api.example.com');
+
+    localStorage.setItem(
+      BACKEND_CONNECTION_STORAGE_KEY,
+      JSON.stringify({
+        endpoint: 'https://tiny.example.com',
+        supabaseUrl: 'https://tiny.example.com',
+        supabaseAnonKey: 'tiny-anon',
+        apiBaseUrl: 'https://tiny.example.com',
+      }),
+    );
+    expect(getConfiguredBackendEndpoint()).toBe('https://tiny.example.com');
   });
 
   it('normalizes a server root and removes paths, query strings, and trailing slashes', () => {

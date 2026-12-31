@@ -39,6 +39,31 @@ afterEach(() => {
 });
 
 describe('BackendEndpointForm', () => {
+  it('shows an unconnected prompt until the user connects a server endpoint', async () => {
+    const connection = {
+      endpoint: 'https://reader.example.com',
+      supabaseUrl: 'https://auth.example.com',
+      supabaseAnonKey: 'anon-key',
+      apiBaseUrl: 'https://reader.example.com',
+    };
+    connectBackendEndpoint.mockResolvedValue(connection);
+
+    render(<BackendEndpointForm initialEndpoint='' onConnected={vi.fn()} />);
+
+    expect(screen.queryByLabelText('Connected')).toBeNull();
+    expect(screen.getByText('Connect your server endpoint before signing in.')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Server endpoint'), {
+      target: { value: 'https://reader.example.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Connected')).toBeTruthy();
+    });
+    expect(screen.queryByText('Connect your server endpoint before signing in.')).toBeNull();
+  });
+
   it('connects the login page to a user-provided endpoint', async () => {
     const connection = {
       endpoint: 'https://reader.example.com',

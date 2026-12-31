@@ -9,7 +9,10 @@ import { ArrowLeft } from 'lucide-react';
 
 import { BackendEndpointForm } from './components/BackendEndpointForm';
 import type { BackendConnection } from '@/services/backendEndpoint';
-import { getStoredBackendConnection } from '@/services/backendEndpoint';
+import {
+  getConfiguredBackendEndpoint,
+  getStoredBackendConnection,
+} from '@/services/backendEndpoint';
 import { getRuntimeConfig } from '@/services/runtimeConfig';
 import { useAuth } from '@/context/AuthContext';
 import { useEnv } from '@/context/EnvContext';
@@ -18,7 +21,7 @@ import { useThemeStore } from '@/store/themeStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useTrafficLightStore } from '@/store/trafficLightStore';
-import { getBaseUrl, isTauriAppPlatform } from '@/services/environment';
+import { isTauriAppPlatform } from '@/services/environment';
 import { supabase } from '@/utils/supabase';
 import WindowButtons from '@/components/WindowButtons';
 
@@ -39,7 +42,7 @@ export default function AuthPage() {
   useTheme({ systemUIVisible: false });
 
   useEffect(() => {
-    setInitialEndpoint(getStoredBackendConnection()?.endpoint || getBaseUrl());
+    setInitialEndpoint(getConfiguredBackendEndpoint());
     setIsMounted(true);
   }, []);
 

@@ -2093,6 +2093,7 @@
   "Book download failed": "書籍下載失敗",
   "Unable to connect to endpoint": "無法連線至伺服器位址",
   "Server endpoint": "伺服器位址",
+  "Connect your server endpoint before signing in.": "登入前請先連線您的伺服器位址。",
   "Connecting...": "正在連線...",
   "You will be redirected to the login page shortly...": "即將跳轉至登入頁面...",
   "Go to Login": "前往登入",

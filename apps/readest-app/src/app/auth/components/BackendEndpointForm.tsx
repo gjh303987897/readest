@@ -82,11 +82,15 @@ export const BackendEndpointForm = ({ initialEndpoint, onConnected }: BackendEnd
           {connecting ? _('Connecting...') : _('Connect')}
         </button>
       </div>
-      {error && (
+      {error ? (
         <p role='alert' className='text-error mt-2 text-sm'>
           {error}
         </p>
-      )}
+      ) : !connected ? (
+        <p className='text-base-content/70 mt-2 text-sm'>
+          {_('Connect your server endpoint before signing in.')}
+        </p>
+      ) : null}
     </form>
   );
 };
