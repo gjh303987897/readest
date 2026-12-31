@@ -42,6 +42,10 @@ vi.mock('@/store/themeStore', () => ({
   }),
 }));
 
+vi.mock('@/components/settings/AccountSection', () => ({
+  default: () => <div data-testid='account-section' />,
+}));
+
 import GeneralPanel from '@/components/settings/GeneralPanel';
 
 beforeEach(() => {

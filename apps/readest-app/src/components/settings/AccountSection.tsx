@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  ExternalLink,
   Eye,
   EyeOff,
   HardDrive,
@@ -14,6 +15,7 @@ import {
   Mail,
   RefreshCw,
   Server,
+  ShieldCheck,
 } from 'lucide-react';
 
 import { useAuth } from '@/context/AuthContext';
@@ -21,13 +23,16 @@ import { useAppRouter } from '@/hooks/useAppRouter';
 import { useTranslation } from '@/hooks/useTranslation';
 import {
   connectBackendEndpoint,
+  getAdminConsoleUrl,
   getConfiguredBackendEndpoint,
   getStoredBackendConnection,
+  isAdminUser,
 } from '@/services/backendEndpoint';
 import { useSettingsStore } from '@/store/settingsStore';
 import { getStoragePlanData } from '@/utils/access';
 import { eventDispatcher } from '@/utils/event';
 import { navigateToLogin, navigateToUpdateEmail } from '@/utils/nav';
+import { openExternalUrl } from '@/utils/open';
 import { applyBackendConnection, supabase } from '@/utils/supabase';
 import { BoxedList, SettingLabel, SettingsInput, SettingsRow } from './primitives';
 
@@ -82,6 +87,12 @@ const AccountSection = () => {
     void serverRevision;
     return getStoredBackendConnection();
   }, [serverRevision]);
+
+  const isAdmin = isAdminUser(user);
+  const adminConsoleUrl = useMemo(
+    () => getAdminConsoleUrl(configuredEndpoint),
+    [configuredEndpoint],
+  );
 
   const avatarInitial = (user?.email?.trim()[0] ?? 'R').toLocaleUpperCase();
 
@@ -178,8 +189,15 @@ const AccountSection = () => {
                   {avatarInitial}
                 </span>
                 <div className='min-w-0'>
-                  <div className='truncate font-medium' title={user.email ?? ''}>
-                    {user.email || _('Signed in')}
+                  <div className='flex min-w-0 items-center gap-2'>
+                    <div className='truncate font-medium' title={user.email ?? ''}>
+                      {user.email || _('Signed in')}
+                    </div>
+                    {isAdmin && (
+                      <span className='eink-bordered bg-base-200 text-base-content/75 shrink-0 rounded-full px-2 py-0.5 text-[0.75em] font-medium'>
+                        {_('Admin')}
+                      </span>
+                    )}
                   </div>
                   <div className='text-base-content/65 truncate text-[0.85em]'>
                     {configuredEndpoint || _('Connected account')}
@@ -260,6 +278,31 @@ const AccountSection = () => {
                   </span>
                 </div>
               </div>
+            )}
+
+            {isAdmin && adminConsoleUrl && (
+              <button
+                type='button'
+                onClick={() => openExternalUrl(adminConsoleUrl)}
+                className='hover:bg-base-200/60 flex min-h-14 w-full items-center justify-between gap-3 px-4 py-2.5 text-start transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content/15'
+              >
+                <span className='flex min-w-0 items-center gap-2.5'>
+                  <ShieldCheck
+                    aria-hidden='true'
+                    className='text-base-content/70 h-4 w-4 shrink-0'
+                  />
+                  <span className='min-w-0'>
+                    <span className='block font-medium'>{_('Admin Console')}</span>
+                    <span className='text-base-content/65 block truncate text-[0.85em]'>
+                      {_('Manage accounts, quotas, and backups')}
+                    </span>
+                  </span>
+                </span>
+                <ExternalLink
+                  aria-hidden='true'
+                  className='text-base-content/50 h-4 w-4 shrink-0'
+                />
+              </button>
             )}
 
             <button

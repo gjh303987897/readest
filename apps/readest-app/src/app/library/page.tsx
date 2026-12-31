@@ -23,6 +23,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Trash2,
   Upload,
   UserRound,
@@ -45,9 +46,11 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useThemeStore } from '@/store/themeStore';
 import { useTransferStore } from '@/store/transferStore';
 import { ingestFile } from '@/services/ingestService';
+import { getAdminConsoleUrl, isAdminUser } from '@/services/backendEndpoint';
 import { eventDispatcher } from '@/utils/event';
 import { formatAuthors } from '@/utils/book';
 import { navigateToLogin, navigateToReader } from '@/utils/nav';
+import { openExternalUrl } from '@/utils/open';
 import { parseOpenWithFiles } from '@/helpers/openWith';
 import { getPanelTopInset } from '@/utils/insets';
 import BookCover from '@/components/BookCover';
@@ -669,6 +672,17 @@ const LibraryPage = () => {
                   onClick={() => {
                     setSettingsDialogBookKey('');
                     setSettingsDialogOpen(true);
+                  }}
+                />
+              )}
+              {user && isAdminUser(user) && getAdminConsoleUrl() && (
+                <MenuItem
+                  transient
+                  label={_('Admin Console')}
+                  Icon={<ShieldCheck className='h-4 w-4' />}
+                  onClick={() => {
+                    const url = getAdminConsoleUrl();
+                    if (url) openExternalUrl(url);
                   }}
                 />
               )}

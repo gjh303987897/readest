@@ -2186,5 +2186,8 @@
   "Copy as Markdown": "复制为 Markdown",
   "No matching highlights": "没有匹配的划线笔记",
   "Notes copied as Markdown": "已将笔记复制为 Markdown",
-  "Failed to copy notes": "复制笔记失败"
+  "Failed to copy notes": "复制笔记失败",
+  "Admin": "管理员",
+  "Admin Console": "管理控制台",
+  "Manage accounts, quotas, and backups": "管理账号、存储配额与云端备份"
 }

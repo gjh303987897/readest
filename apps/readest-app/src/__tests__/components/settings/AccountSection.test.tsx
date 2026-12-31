@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   token: null as string | null,
-  user: null as { id: string; email: string } | null,
+  user: null as { id: string; email: string; app_metadata?: Record<string, unknown> } | null,
   logout: vi.fn(async () => {}),
   refresh: vi.fn(async () => {}),
   push: vi.fn(),
@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   connectBackendEndpoint: vi.fn(),
   applyBackendConnection: vi.fn(),
   updateUser: vi.fn(),
+  openExternalUrl: vi.fn(),
 }));
 
 vi.mock('@/context/AuthContext', () => ({
@@ -36,6 +37,10 @@ vi.mock('@/store/settingsStore', () => ({
   useSettingsStore: (
     selector: (s: { setSettingsDialogOpen: typeof h.setSettingsDialogOpen }) => unknown,
   ) => selector({ setSettingsDialogOpen: h.setSettingsDialogOpen }),
+}));
+
+vi.mock('@/utils/open', () => ({
+  openExternalUrl: (...args: unknown[]) => h.openExternalUrl(...args),
 }));
 
 vi.mock('@/utils/supabase', () => ({
@@ -72,6 +77,7 @@ beforeEach(() => {
   h.connectBackendEndpoint.mockReset();
   h.applyBackendConnection.mockReset();
   h.updateUser.mockReset().mockResolvedValue({ error: null });
+  h.openExternalUrl.mockReset();
 });
 
 afterEach(cleanup);
@@ -114,6 +120,7 @@ describe('AccountSection', () => {
     expect(screen.getByText('100 MB / 500 MB')).toBeTruthy();
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('20');
     expect(screen.getByText('Admin-managed accounts')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Admin Console/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Change Password/i }));
     fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'newpass123' } });
@@ -124,5 +131,29 @@ describe('AccountSection', () => {
 
     await waitFor(() => expect(h.updateUser).toHaveBeenCalledWith({ password: 'newpass123' }));
     expect(await screen.findByText('Password updated successfully.')).toBeTruthy();
+  });
+
+  it('shows Admin badge and opens Admin Console for administrator accounts', () => {
+    localStorage.setItem(
+      BACKEND_CONNECTION_STORAGE_KEY,
+      JSON.stringify({
+        endpoint: 'http://127.0.0.1:8080',
+        supabaseUrl: 'http://127.0.0.1:8080',
+        supabaseAnonKey: 'anon',
+        apiBaseUrl: 'http://127.0.0.1:8080',
+      }),
+    );
+    h.user = {
+      id: 'admin-1',
+      email: 'admin@readest.local',
+      app_metadata: { is_admin: true },
+    };
+
+    render(<AccountSection />);
+
+    expect(screen.getByText('Admin')).toBeTruthy();
+    const consoleButton = screen.getByRole('button', { name: /Admin Console/i });
+    fireEvent.click(consoleButton);
+    expect(h.openExternalUrl).toHaveBeenCalledWith('http://127.0.0.1:8080/admin/');
   });
 });

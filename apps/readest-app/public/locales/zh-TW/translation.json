@@ -2184,5 +2184,8 @@
   "Copy as Markdown": "複製為 Markdown",
   "No matching highlights": "沒有符合條件的劃線筆記",
   "Notes copied as Markdown": "已將筆記複製為 Markdown",
-  "Failed to copy notes": "複製筆記失敗"
+  "Failed to copy notes": "複製筆記失敗",
+  "Admin": "管理員",
+  "Admin Console": "管理主控台",
+  "Manage accounts, quotas, and backups": "管理帳號、儲存配額與雲端備份"
 }

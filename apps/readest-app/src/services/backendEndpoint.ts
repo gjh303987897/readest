@@ -79,6 +79,20 @@ export const getConfiguredBackendEndpoint = (): string => {
   return '';
 };
 
+export const isAdminUser = (
+  user?: { app_metadata?: Record<string, unknown> | null } | null,
+): boolean => user?.app_metadata?.['is_admin'] === true;
+
+export const getAdminConsoleUrl = (endpoint?: string | null): string | null => {
+  const candidate = endpoint ?? getConfiguredBackendEndpoint();
+  if (!candidate) return null;
+  try {
+    return `${normalizeBackendEndpoint(candidate)}/admin/`;
+  } catch {
+    return null;
+  }
+};
+
 const persistBackendConnection = (connection: BackendConnection) => {
   localStorage.setItem(BACKEND_CONNECTION_STORAGE_KEY, JSON.stringify(connection));
 };

@@ -4,8 +4,10 @@ import {
   BACKEND_CONNECTION_STORAGE_KEY,
   BackendEndpointError,
   connectBackendEndpoint,
+  getAdminConsoleUrl,
   getConfiguredBackendEndpoint,
   getStoredBackendConnection,
+  isAdminUser,
   normalizeBackendEndpoint,
 } from '@/services/backendEndpoint';
 
@@ -117,5 +119,17 @@ describe('backend endpoint configuration', () => {
       code: 'connectionFailed',
       status: 503,
     } satisfies Partial<BackendEndpointError>);
+  });
+
+  it('resolves admin role and admin console URL from configured endpoint', () => {
+    expect(isAdminUser(null)).toBe(false);
+    expect(isAdminUser({ app_metadata: { is_admin: false } })).toBe(false);
+    expect(isAdminUser({ app_metadata: { is_admin: true } })).toBe(true);
+
+    expect(getAdminConsoleUrl('')).toBeNull();
+    expect(getAdminConsoleUrl('not-a-url')).toBeNull();
+    expect(getAdminConsoleUrl('https://reader.example.com/some/path')).toBe(
+      'https://reader.example.com/admin/',
+    );
   });
 });
