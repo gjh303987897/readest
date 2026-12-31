@@ -14,6 +14,12 @@ export type BookFormat =
 
 export const FIXED_LAYOUT_FORMATS: Set<BookFormat> = new Set(['PDF', 'CBZ']);
 
+export type BookReadingStatus = 'unread' | 'reading' | 'finished';
+
+export type AnnotationStyle = 'highlight' | 'underline' | 'squiggly';
+
+export type AnnotationColor = 'yellow' | 'green' | 'blue' | 'violet' | 'red';
+
 /**
  * Lookup tables built from a Book[] for O(1) hash and metaHash queries during
  * batch import. Mutated in place by importBook so subsequent files in the
@@ -100,6 +106,13 @@ export interface Book {
   // LWW on updatedAt cannot clobber a cover refresh.
   coverUpdatedAt?: number | null;
   syncedAt?: number | null;
+
+  readingStatus?: BookReadingStatus | null;
+  readingStatusUpdatedAt?: number | null;
+  groupId?: string | null;
+  groupName?: string | null;
+  tags?: string[];
+  metadataUpdatedAt?: number | null;
 
   lastUpdated?: number; // deprecated in favor of updatedAt
   progress?: [number, number]; // Add progress field: [current, total], 1-based page number
@@ -368,6 +381,7 @@ export interface BookConfig {
   progress?: [number, number]; // [current pagenum, total pagenum], 1-based page number
   location?: string; // CFI of the current location
   bookmarks?: BookBookmark[];
+  annotations?: BookNote[];
   searchConfig?: Partial<BookSearchConfig>;
   viewSettings?: Partial<ViewSettings>;
 

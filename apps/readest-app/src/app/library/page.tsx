@@ -4,10 +4,13 @@ import clsx from 'clsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Check,
+  CheckCircle2,
   CirclePlus,
   Cloud,
   CloudDownload,
   CloudUpload,
+  Folder,
   HardDrive,
   LibraryBig,
   LoaderCircle,
@@ -16,15 +19,17 @@ import {
   LogIn,
   LogOut,
   MoreVertical,
+  Pencil,
   RefreshCw,
   Search,
   Settings,
   Trash2,
   Upload,
+  UserRound,
   X,
 } from 'lucide-react';
 
-import type { Book } from '@/types/book';
+import type { Book, BookReadingStatus } from '@/types/book';
 import { useEnv } from '@/context/EnvContext';
 import { useAuth } from '@/context/AuthContext';
 import { useLibrary } from '@/hooks/useLibrary';
@@ -72,6 +77,18 @@ import { useBooksSync } from './hooks/useBooksSync';
 import { useBookTransferActions } from './hooks/useBookTransferActions';
 import { getBookStorageStatus } from './utils/bookStorageStatus';
 import { transferManager } from '@/services/transferManager';
+import {
+  collectLibraryGroups,
+  collectLibraryTags,
+  createGroupId,
+  getEffectiveReadingStatus,
+  normalizeTags,
+} from '@/utils/bookOrganization';
+import LibraryFilterBar, {
+  UNGROUPED_FILTER_VALUE,
+  type StatusFilterValue,
+} from './components/LibraryFilterBar';
+import BookDetailsDialog from './components/BookDetailsDialog';
 
 const progressPercent = (book: Book) => {
   const [current, total] = book.progress ?? [0, 0];
@@ -82,7 +99,7 @@ const LibraryPage = () => {
   const _ = useTranslation();
   const router = useAppRouter();
   const { envConfig, appService } = useEnv();
-  const { user, logout } = useAuth();
+  const { user, logout, refresh } = useAuth();
   const { settings, isSettingsDialogOpen, setSettingsDialogBookKey, setSettingsDialogOpen } =
     useSettingsStore();
   const { libraryLoaded, libraryError, retryLibrary } = useLibrary();
@@ -97,6 +114,10 @@ const LibraryPage = () => {
   const { pullLibrary, pushLibrary } = useBooksSync();
   const [query, setQuery] = useState('');
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilterValue>('all');
+  const [groupFilter, setGroupFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [importing, setImporting] = useState(false);
   const [busyBookHash, setBusyBookHash] = useState<string | null>(null);
   const [isUnlockDialogOpen, setUnlockDialogOpen] = useState(false);
@@ -179,15 +200,82 @@ const LibraryPage = () => {
     () => {},
   );
 
+  const libraryGroups = useMemo(() => collectLibraryGroups(library), [library]);
+  const libraryTags = useMemo(() => collectLibraryTags(library), [library]);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<StatusFilterValue, number> = {
+      all: library.length,
+      reading: 0,
+      unread: 0,
+      finished: 0,
+    };
+    for (const book of library) {
+      counts[getEffectiveReadingStatus(book)] += 1;
+    }
+    return counts;
+  }, [library]);
+
+  const resetFilters = () => {
+    setStatusFilter('all');
+    setGroupFilter('');
+    setTagFilter('');
+  };
+
+  const hasActiveFilters = statusFilter !== 'all' || groupFilter !== '' || tagFilter !== '';
+
   const visibleBooks = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
-    if (!term) return library;
-    return library.filter((book) =>
-      [book.title, formatAuthors(book.author, book.primaryLanguage), book.format]
+    return library.filter((book) => {
+      if (statusFilter !== 'all' && getEffectiveReadingStatus(book) !== statusFilter) {
+        return false;
+      }
+      if (groupFilter === UNGROUPED_FILTER_VALUE) {
+        if (book.groupName?.trim()) return false;
+      } else if (groupFilter) {
+        const resolvedGroupId =
+          book.groupId || (book.groupName ? createGroupId(book.groupName) : '');
+        if (resolvedGroupId !== groupFilter) return false;
+      }
+      if (tagFilter) {
+        const target = tagFilter.toLocaleLowerCase();
+        if (!normalizeTags(book.tags).some((tag) => tag.toLocaleLowerCase() === target)) {
+          return false;
+        }
+      }
+      if (!term) return true;
+      return [
+        book.title,
+        formatAuthors(book.author, book.primaryLanguage),
+        book.format,
+        book.groupName,
+        ...normalizeTags(book.tags),
+      ]
         .filter(Boolean)
-        .some((value) => value.toLocaleLowerCase().includes(term)),
-    );
-  }, [library, query]);
+        .some((value) => value!.toLocaleLowerCase().includes(term));
+    });
+  }, [groupFilter, library, query, statusFilter, tagFilter]);
+
+  const handleSaveBookDetails = async (updatedBook: Book) => {
+    await updateBook(envConfig, updatedBook);
+    if (user) void pushLibrary();
+    eventDispatcher.dispatch('toast', {
+      type: 'info',
+      timeout: 2000,
+      message: _('Book details saved'),
+    });
+  };
+
+  const handleQuickStatusChange = async (book: Book, nextStatus: BookReadingStatus) => {
+    const now = Date.now();
+    await updateBook(envConfig, {
+      ...book,
+      readingStatus: nextStatus,
+      readingStatusUpdatedAt: now,
+      updatedAt: now,
+    });
+    if (user) void pushLibrary();
+  };
 
   const notifyError = (message: string) => {
     eventDispatcher.dispatch('toast', { type: 'error', message });
@@ -411,6 +499,7 @@ const LibraryPage = () => {
       if (hiddenBookHashes.includes(book.hash)) await unhideBook(book.hash);
       clearBookData(book.hash);
       await pushLibrary();
+      if (user) void refresh();
     } catch {
       notifyError(_('Failed to delete book'));
     } finally {
@@ -572,6 +661,17 @@ const LibraryPage = () => {
             }
           >
             <ul className='menu dropdown-content bg-base-100 eink-bordered z-50 w-56 rounded-lg border p-2 shadow'>
+              {user && (
+                <MenuItem
+                  transient
+                  label={_('Account & Storage')}
+                  Icon={<UserRound className='h-4 w-4' />}
+                  onClick={() => {
+                    setSettingsDialogBookKey('');
+                    setSettingsDialogOpen(true);
+                  }}
+                />
+              )}
               <MenuItem
                 transient
                 label={user ? _('Log Out') : _('Log In')}
@@ -627,6 +727,20 @@ const LibraryPage = () => {
       </header>
 
       <div className='library-content bg-base-100 flex min-h-0 flex-1 flex-col'>
+        {libraryLoaded && !opdsLogin && library.length > 0 && (
+          <LibraryFilterBar
+            statusFilter={statusFilter}
+            onStatusChange={setStatusFilter}
+            statusCounts={statusCounts}
+            groupFilter={groupFilter}
+            onGroupChange={setGroupFilter}
+            groups={libraryGroups}
+            tagFilter={tagFilter}
+            onTagChange={setTagFilter}
+            tags={libraryTags}
+            onReset={resetFilters}
+          />
+        )}
         {!libraryLoaded ? (
           <div className='flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center'>
             {libraryError ? (
@@ -647,9 +761,15 @@ const LibraryPage = () => {
           <div className='flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center'>
             <BookOpen className='h-10 w-10 opacity-40' />
             <p className='text-base-content/70 text-sm'>
-              {query ? _('No books found') : _('Your library is empty')}
+              {query || hasActiveFilters ? _('No books found') : _('Your library is empty')}
             </p>
-            {!query && (
+            {query || hasActiveFilters ? (
+              hasActiveFilters && (
+                <button className='btn btn-ghost btn-sm' onClick={resetFilters}>
+                  {_('Clear Filters')}
+                </button>
+              )
+            ) : (
               <div className='flex flex-wrap items-center justify-center gap-2'>
                 <button className='btn btn-primary btn-sm' onClick={() => void handleImport()}>
                   <Upload className='h-4 w-4' />
@@ -671,6 +791,8 @@ const LibraryPage = () => {
               const percent = progressPercent(book);
               const busy = busyBookHash === book.hash;
               const isPrivate = hiddenBookHashes.includes(book.hash);
+              const effectiveStatus = getEffectiveReadingStatus(book);
+              const bookTags = normalizeTags(book.tags);
               const isDownloading =
                 downloadingBookHashes.has(book.hash) ||
                 (busy && !!book.uploadedAt && !book.downloadedAt);
@@ -693,6 +815,15 @@ const LibraryPage = () => {
                     disabled={busy}
                   >
                     <BookCover book={book} coverFit='crop' />
+                    {effectiveStatus === 'finished' && (
+                      <span
+                        className='bg-base-100/90 text-success eink-bordered absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-full shadow-sm'
+                        title={_('Finished')}
+                        aria-label={_('Finished')}
+                      >
+                        <Check className='h-3.5 w-3.5' strokeWidth={2.5} />
+                      </span>
+                    )}
                     {isPrivate && (
                       <span
                         className='bg-base-100/90 eink-bordered absolute end-2 top-2 flex h-7 w-7 items-center justify-center rounded-full'
@@ -716,6 +847,32 @@ const LibraryPage = () => {
                     <p className='text-base-content/60 truncate text-xs'>
                       {formatAuthors(book.author, book.primaryLanguage) || book.format}
                     </p>
+                    {(book.groupName || bookTags.length > 0) && (
+                      <div className='mt-1.5 flex min-w-0 items-center gap-1 overflow-hidden'>
+                        {book.groupName && (
+                          <span
+                            className='eink-bordered bg-base-200/80 text-base-content/75 inline-flex max-w-[55%] items-center gap-1 truncate rounded-full px-1.5 py-0.5 text-[10px] leading-tight'
+                            title={book.groupName}
+                          >
+                            <Folder aria-hidden='true' className='h-2.5 w-2.5 shrink-0' />
+                            <span className='truncate'>{book.groupName}</span>
+                          </span>
+                        )}
+                        {bookTags[0] && (
+                          <span
+                            className='eink-bordered bg-base-200/60 text-base-content/70 max-w-[45%] truncate rounded-full px-1.5 py-0.5 text-[10px] leading-tight'
+                            title={bookTags.join(', ')}
+                          >
+                            #{bookTags[0]}
+                          </span>
+                        )}
+                        {bookTags.length > 1 && (
+                          <span className='text-base-content/55 shrink-0 text-[10px] tabular-nums'>
+                            +{bookTags.length - 1}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className='mt-2 h-1 w-full overflow-hidden rounded bg-base-300'>
                       <div className='bg-primary h-full' style={{ width: `${percent}%` }} />
                     </div>
@@ -774,6 +931,28 @@ const LibraryPage = () => {
                           disabled={busy}
                         >
                           <ul className='menu dropdown-content bg-base-100 eink-bordered z-50 w-56 rounded-lg border p-2 shadow'>
+                            <MenuItem
+                              transient
+                              label={_('Edit Book Info')}
+                              Icon={<Pencil className='h-4 w-4' />}
+                              onClick={() => setEditingBook(book)}
+                            />
+                            <MenuItem
+                              transient
+                              label={
+                                effectiveStatus === 'finished'
+                                  ? _('Mark as Reading')
+                                  : _('Mark as Finished')
+                              }
+                              Icon={<CheckCircle2 className='h-4 w-4' />}
+                              onClick={() =>
+                                void handleQuickStatusChange(
+                                  book,
+                                  effectiveStatus === 'finished' ? 'reading' : 'finished',
+                                )
+                              }
+                            />
+                            <li aria-hidden='true' className='border-base-300 my-1 border-t' />
                             {book.uploadedAt && book.downloadedAt && (
                               <MenuItem
                                 transient
@@ -813,6 +992,15 @@ const LibraryPage = () => {
         )}
       </div>
       {isSettingsDialogOpen && <SettingsDialog bookKey='' initialPanel='General' />}
+      {editingBook && (
+        <BookDetailsDialog
+          book={editingBook}
+          existingGroups={libraryGroups}
+          existingTags={libraryTags}
+          onClose={() => setEditingBook(null)}
+          onSave={handleSaveBookDetails}
+        />
+      )}
       {existingOpdsTitle !== null && (
         <OpdsOverwriteDialog
           title={existingOpdsTitle}

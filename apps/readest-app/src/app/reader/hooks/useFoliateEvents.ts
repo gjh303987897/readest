@@ -8,6 +8,8 @@ type FoliateEventHandler = {
   onLinkClick?: (event: Event) => void;
   onRendererRelocate?: (event: Event) => void;
   onCreateOverlay?: (event: Event) => void;
+  onDrawAnnotation?: (event: Event) => void;
+  onShowAnnotation?: (event: Event) => void;
   onNavigateStart?: (event: Event) => void;
   onNavigateEnd?: (event: Event) => void;
 };
@@ -19,6 +21,8 @@ export const useFoliateEvents = (view: FoliateView | null, handlers?: FoliateEve
   const onLinkClick = handlers?.onLinkClick;
   const onRendererRelocate = handlers?.onRendererRelocate;
   const onCreateOverlay = handlers?.onCreateOverlay;
+  const onDrawAnnotation = handlers?.onDrawAnnotation;
+  const onShowAnnotation = handlers?.onShowAnnotation;
   const onNavigateStart = handlers?.onNavigateStart;
   const onNavigateEnd = handlers?.onNavigateEnd;
 
@@ -30,6 +34,8 @@ export const useFoliateEvents = (view: FoliateView | null, handlers?: FoliateEve
     if (onLinkClick) view.addEventListener('link', onLinkClick);
     if (onRendererRelocate) view.renderer.addEventListener('relocate', onRendererRelocate);
     if (onCreateOverlay) view.addEventListener('create-overlay', onCreateOverlay);
+    if (onDrawAnnotation) view.addEventListener('draw-annotation', onDrawAnnotation);
+    if (onShowAnnotation) view.addEventListener('show-annotation', onShowAnnotation);
     if (onNavigateStart) view.addEventListener('navigate-start', onNavigateStart);
     if (onNavigateEnd) view.addEventListener('navigate-end', onNavigateEnd);
 
@@ -40,6 +46,8 @@ export const useFoliateEvents = (view: FoliateView | null, handlers?: FoliateEve
       if (onLinkClick) view.removeEventListener('link', onLinkClick);
       if (onRendererRelocate) view.renderer.removeEventListener('relocate', onRendererRelocate);
       if (onCreateOverlay) view.removeEventListener('create-overlay', onCreateOverlay);
+      if (onDrawAnnotation) view.removeEventListener('draw-annotation', onDrawAnnotation);
+      if (onShowAnnotation) view.removeEventListener('show-annotation', onShowAnnotation);
       if (onNavigateStart) view.removeEventListener('navigate-start', onNavigateStart);
       if (onNavigateEnd) view.removeEventListener('navigate-end', onNavigateEnd);
     };

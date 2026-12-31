@@ -9,7 +9,8 @@ import { SYNC_BOOKS_INTERVAL_SEC } from '@/services/constants';
 import { throttle } from '@/utils/throttle';
 import { debounce } from '@/utils/debounce';
 import { eventDispatcher } from '@/utils/event';
-import { needsCoverRefresh, pickFresherCover } from '@/app/library/utils/libraryUtils';
+import { needsCoverRefresh } from '@/app/library/utils/libraryUtils';
+import { mergeBookRecords } from '@/utils/bookOrganization';
 
 export const useBooksSync = () => {
   const _ = useTranslation();
@@ -28,7 +29,9 @@ export const useBooksSync = () => {
         (book) =>
           !book.syncedAt ||
           lastSyncedAtBooks < book.updatedAt ||
-          lastSyncedAtBooks < (book.deletedAt ?? 0),
+          lastSyncedAtBooks < (book.deletedAt ?? 0) ||
+          lastSyncedAtBooks < (book.readingStatusUpdatedAt ?? 0) ||
+          lastSyncedAtBooks < (book.metadataUpdatedAt ?? 0),
       )
       // book.filePath is a device-local absolute path used by the in-place
       // import flow to point at a file outside Books/<hash>/. It is
@@ -154,18 +157,7 @@ export const useBooksSync = () => {
         for (const book of existing) {
           const local = refreshed.get(book.hash) ?? book;
           const cloud = syncedByHash.get(book.hash)!;
-          const merged =
-            Math.max(cloud.updatedAt, cloud.deletedAt ?? 0) >=
-            Math.max(local.updatedAt, local.deletedAt ?? 0)
-              ? { ...local, ...cloud, syncedAt: Date.now() }
-              : { ...cloud, ...local, syncedAt: Date.now() };
-          const cover = pickFresherCover(local, cloud);
-          prepared.set(book.hash, {
-            ...merged,
-            coverHash: cover.coverHash,
-            coverUpdatedAt: cover.coverUpdatedAt,
-            coverImageUrl: local.coverImageUrl,
-          });
+          prepared.set(book.hash, mergeBookRecords(local, cloud));
         }
         for (const book of additions) {
           prepared.set(book.hash, { ...(refreshed.get(book.hash) ?? book), syncedAt: Date.now() });

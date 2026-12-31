@@ -5,22 +5,25 @@ import { useEnv } from '@/context/EnvContext';
 import { useSyncContext } from '@/context/SyncContext';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
-import type { BookBookmark } from '@/types/book';
+import type { BookBookmark, BookNote } from '@/types/book';
 import type { DBBookNote } from '@/types/records';
+import { mergeAnnotations } from '@/utils/annotation';
 import { mergeBookmarks } from '@/utils/bookmark';
 import { debounce } from '@/utils/debounce';
 import { eventDispatcher } from '@/utils/event';
 import {
   transformBookmarkToBookNote,
   transformBookNoteFromDB,
+  transformBookNoteToAnnotation,
   transformBookNoteToBookmark,
 } from '@/utils/transform';
 
 const EMPTY_BOOKMARKS: BookBookmark[] = [];
+const EMPTY_ANNOTATIONS: BookNote[] = [];
 const PULL_RETRY_DELAYS_MS = [1500, 4000, 10000];
 const PUSH_DEBOUNCE_MS = 1000;
 
-const sameBookmarks = (left: BookBookmark[], right: BookBookmark[]) =>
+const sameList = (left: unknown[], right: unknown[]) =>
   JSON.stringify(left) === JSON.stringify(right);
 
 export const useBookmarkSync = (bookKey: string) => {
@@ -34,6 +37,9 @@ export const useBookmarkSync = (bookKey: string) => {
   const storedBookmarks = useBookDataStore(
     (state) => state.booksData[bookId]?.config?.bookmarks ?? EMPTY_BOOKMARKS,
   );
+  const storedAnnotations = useBookDataStore(
+    (state) => state.booksData[bookId]?.config?.annotations ?? EMPTY_ANNOTATIONS,
+  );
   const getBookData = useBookDataStore((state) => state.getBookData);
   const getConfig = useBookDataStore((state) => state.getConfig);
   const setConfig = useBookDataStore((state) => state.setConfig);
@@ -41,62 +47,76 @@ export const useBookmarkSync = (bookKey: string) => {
   const pullReady = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const persistBookmarks = useCallback(
-    async (incoming: BookBookmark[]) => {
+  const persistNotes = useCallback(
+    async (incomingBookmarks: BookBookmark[], incomingAnnotations: BookNote[]) => {
       const config = getConfig(bookKey);
-      if (!config) return EMPTY_BOOKMARKS;
-      const current = config.bookmarks ?? EMPTY_BOOKMARKS;
-      const merged = mergeBookmarks(current, incoming);
-      if (sameBookmarks(current, merged)) return current;
+      if (!config) return;
+      const currentBookmarks = config.bookmarks ?? EMPTY_BOOKMARKS;
+      const currentAnnotations = config.annotations ?? EMPTY_ANNOTATIONS;
+      const mergedBookmarks = mergeBookmarks(currentBookmarks, incomingBookmarks);
+      const mergedAnnotations = mergeAnnotations(currentAnnotations, incomingAnnotations);
+      const bookmarksChanged = !sameList(currentBookmarks, mergedBookmarks);
+      const annotationsChanged = !sameList(currentAnnotations, mergedAnnotations);
+      if (!bookmarksChanged && !annotationsChanged) return;
 
-      setConfig(bookKey, { bookmarks: merged });
-      await saveConfig(envConfig, bookKey, { ...config, bookmarks: merged }, settings);
-      return merged;
+      const patch: Partial<typeof config> = {};
+      if (bookmarksChanged) patch.bookmarks = mergedBookmarks;
+      if (annotationsChanged) patch.annotations = mergedAnnotations;
+
+      setConfig(bookKey, patch);
+      await saveConfig(envConfig, bookKey, { ...config, ...patch }, settings);
     },
     [bookKey, envConfig, getConfig, saveConfig, setConfig, settings],
   );
 
-  const remoteRecordsToBookmarks = useCallback((records: unknown[] | null) => {
-    if (!records) return EMPTY_BOOKMARKS;
-    return records
-      .map((record) => transformBookNoteFromDB(record as DBBookNote))
-      .map(transformBookNoteToBookmark)
-      .filter((bookmark): bookmark is BookBookmark => bookmark !== null);
+  const unpackRemoteNotes = useCallback((records: unknown[] | null) => {
+    if (!records) return { bookmarks: EMPTY_BOOKMARKS, annotations: EMPTY_ANNOTATIONS };
+    const notes = records.map((record) => transformBookNoteFromDB(record as DBBookNote));
+    return {
+      bookmarks: notes
+        .map(transformBookNoteToBookmark)
+        .filter((bookmark): bookmark is BookBookmark => bookmark !== null),
+      annotations: notes
+        .map(transformBookNoteToAnnotation)
+        .filter((annotation): annotation is BookNote => annotation !== null),
+    };
   }, []);
 
-  const pushLatestBookmarks = useCallback(async () => {
+  const pushLatestNotes = useCallback(async () => {
     const book = getBookData(bookKey)?.book;
     const config = getConfig(bookKey);
     if (!user || !book || book.cacheOnly || !config) return;
 
     const bookmarks = config.bookmarks ?? EMPTY_BOOKMARKS;
+    const annotations = config.annotations ?? EMPTY_ANNOTATIONS;
     const response = await syncClient.pushChanges({
-      notes: bookmarks.map((bookmark) =>
-        transformBookmarkToBookNote(bookmark, book.hash, book.metaHash),
-      ),
+      notes: [
+        ...bookmarks.map((bookmark) =>
+          transformBookmarkToBookNote(bookmark, book.hash, book.metaHash),
+        ),
+        ...annotations.map((annotation) => ({
+          ...annotation,
+          bookHash: book.hash,
+          metaHash: annotation.metaHash ?? book.metaHash,
+          type: 'annotation' as const,
+        })),
+      ],
     });
-    await persistBookmarks(remoteRecordsToBookmarks(response.notes));
-  }, [
-    bookKey,
-    getBookData,
-    getConfig,
-    persistBookmarks,
-    remoteRecordsToBookmarks,
-    syncClient,
-    user,
-  ]);
+    const unpacked = unpackRemoteNotes(response.notes);
+    await persistNotes(unpacked.bookmarks, unpacked.annotations);
+  }, [bookKey, getBookData, getConfig, persistNotes, syncClient, unpackRemoteNotes, user]);
 
-  const pushLatestBookmarksSafely = useCallback(async () => {
+  const pushLatestNotesSafely = useCallback(async () => {
     try {
-      await pushLatestBookmarks();
+      await pushLatestNotes();
     } catch (error) {
-      console.warn('Failed to push bookmarks', error);
+      console.warn('Failed to push notes', error);
     }
-  }, [pushLatestBookmarks]);
+  }, [pushLatestNotes]);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const schedulePush = useCallback(debounce(pushLatestBookmarksSafely, PUSH_DEBOUNCE_MS), [
-    pushLatestBookmarksSafely,
+  const schedulePush = useCallback(debounce(pushLatestNotesSafely, PUSH_DEBOUNCE_MS), [
+    pushLatestNotesSafely,
   ]);
 
   const pullAndReconcile = useCallback(async () => {
@@ -105,17 +125,18 @@ export const useBookmarkSync = (bookKey: string) => {
     if (!user || !book) return false;
 
     const response = await syncClient.pullChanges(0, 'notes', book.hash, book.metaHash);
-    await persistBookmarks(remoteRecordsToBookmarks(response.notes));
+    const unpacked = unpackRemoteNotes(response.notes);
+    await persistNotes(unpacked.bookmarks, unpacked.annotations);
     pullReady.current = true;
-    await pushLatestBookmarksSafely();
+    await pushLatestNotesSafely();
     return true;
   }, [
     bookKey,
     getBookData,
-    persistBookmarks,
-    pushLatestBookmarksSafely,
-    remoteRecordsToBookmarks,
+    persistNotes,
+    pushLatestNotesSafely,
     syncClient,
+    unpackRemoteNotes,
     user,
   ]);
 
@@ -151,7 +172,7 @@ export const useBookmarkSync = (bookKey: string) => {
 
   useEffect(() => {
     if (user && pullReady.current) schedulePush();
-  }, [schedulePush, storedBookmarks, user]);
+  }, [schedulePush, storedAnnotations, storedBookmarks, user]);
 
   useEffect(() => {
     const handleManualSync = (event: CustomEvent) => {

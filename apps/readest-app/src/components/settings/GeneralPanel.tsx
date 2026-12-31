@@ -10,6 +10,7 @@ import { useThemeStore } from '@/store/themeStore';
 import type { SettingsPanelPanelProp } from './SettingsDialog';
 import { BoxedList, SettingsRow, SettingsSelect } from './primitives';
 import ThemeModeSelector from './theme/ThemeModeSelector';
+import AccountSection from './AccountSection';
 
 const GeneralPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => {
   const _ = useTranslation();
@@ -45,6 +46,8 @@ const GeneralPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
 
   return (
     <div className='my-4 space-y-6'>
+      <AccountSection />
+
       <BoxedList title={_('Language')} data-setting-id='settings.general.language'>
         <SettingsRow label={_('Interface Language')}>
           <SettingsSelect

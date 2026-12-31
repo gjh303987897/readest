@@ -106,6 +106,14 @@ export interface FoliateView extends HTMLElement {
   resolveNavigation: (cfiOrHrefOrIndex: string | number) => { index: number; anchor?: RangeAnchor };
   search: (config: BookSearchConfig) => AsyncGenerator<BookSearchResult | string, void, void>;
   clearSearch: () => void;
+  addAnnotation: (
+    annotation: { value: string; [key: string]: unknown },
+    remove?: boolean,
+  ) => Promise<{ index: number; label: string } | undefined>;
+  deleteAnnotation: (annotation: {
+    value: string;
+    [key: string]: unknown;
+  }) => Promise<{ index: number; label: string } | undefined>;
   select: (target: string | number | { fraction: number }) => void;
   deselect: () => void;
   book: BookDoc;

@@ -6,9 +6,16 @@ export interface DBBook {
   title: string;
   source_title?: string;
   author: string;
+  group?: string | null;
+  group_id?: string | null;
+  group_name?: string | null;
+  tags?: string[] | null;
   progress?: [number, number];
+  reading_status?: string | null;
+  reading_status_updated_at?: string | null;
   cover_hash?: string | null;
   cover_updated_at?: string | null;
+  metadata_updated_at?: string | null;
 
   metadata?: string | null;
   created_at?: string;
@@ -23,6 +30,7 @@ export interface DBBookConfig {
   meta_hash?: string;
   location?: string;
   progress?: string;
+  view_settings?: string | null;
 
   created_at?: string;
   updated_at?: string;

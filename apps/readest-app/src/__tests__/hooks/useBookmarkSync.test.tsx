@@ -28,6 +28,7 @@ const h = vi.hoisted(() => {
       bookHash: 'hash-1',
       metaHash: 'meta-1',
       bookmarks: [localBookmark],
+      annotations: [] as unknown[],
       updatedAt: 1000,
     },
   };
@@ -39,10 +40,13 @@ const h = vi.hoisted(() => {
     pullChanges: vi.fn(),
     pushChanges: vi.fn(),
     saveConfig: vi.fn(async () => {}),
-    setConfig: vi.fn((_key: string, partial: { bookmarks?: unknown[] }) => {
-      if (partial.bookmarks)
-        h.state.config.bookmarks = partial.bookmarks as (typeof localBookmark)[];
-    }),
+    setConfig: vi.fn(
+      (_key: string, partial: { bookmarks?: unknown[]; annotations?: unknown[] }) => {
+        if (partial.bookmarks)
+          h.state.config.bookmarks = partial.bookmarks as (typeof localBookmark)[];
+        if (partial.annotations) h.state.config.annotations = partial.annotations;
+      },
+    ),
     eventListeners: new Map<string, Set<(event: CustomEvent) => void>>(),
   };
 });
@@ -106,6 +110,7 @@ import { useBookmarkSync } from '@/app/reader/hooks/useBookmarkSync';
 beforeEach(() => {
   h.cacheOnly = false;
   h.state.config.bookmarks = [h.localBookmark];
+  h.state.config.annotations = [];
   h.pullChanges.mockReset().mockResolvedValue({ books: [], configs: [], notes: [h.remoteNote] });
   h.pushChanges.mockReset().mockResolvedValue({ books: [], configs: [], notes: [] });
   h.saveConfig.mockClear();
@@ -135,6 +140,46 @@ describe('useBookmarkSync', () => {
           cfi: h.remoteNote.cfi,
           note: h.remoteNote.note,
         }),
+      ]),
+    });
+  });
+
+  it('pulls, merges, persists, and pushes annotation highlights alongside bookmarks', async () => {
+    const remoteAnnotation = {
+      user_id: 'user-1',
+      book_hash: 'hash-1',
+      meta_hash: 'meta-1',
+      id: 'ann-remote-1',
+      type: 'annotation',
+      cfi: 'epubcfi(/6/10!/4/2,/1:0,/1:12)',
+      text: 'Remote highlight',
+      style: 'highlight',
+      color: 'blue',
+      note: 'Interesting passage',
+      page: 42,
+      created_at: new Date(2500).toISOString(),
+      updated_at: new Date(2500).toISOString(),
+      deleted_at: null,
+    };
+    h.pullChanges
+      .mockReset()
+      .mockResolvedValue({ books: [], configs: [], notes: [h.remoteNote, remoteAnnotation] });
+
+    renderHook(() => useBookmarkSync('hash-1-view-1'));
+
+    await waitFor(() => expect(h.pushChanges).toHaveBeenCalled());
+    expect(h.state.config.annotations).toEqual([
+      expect.objectContaining({
+        id: 'ann-remote-1',
+        type: 'annotation',
+        color: 'blue',
+        note: 'Interesting passage',
+      }),
+    ]);
+    expect(h.pushChanges).toHaveBeenCalledWith({
+      notes: expect.arrayContaining([
+        expect.objectContaining({ id: 'local-1', type: 'bookmark' }),
+        expect.objectContaining({ id: 'ann-remote-1', type: 'annotation', color: 'blue' }),
       ]),
     });
   });

@@ -5,6 +5,7 @@ import type { AppService } from '@/types/system';
 import type { ProgressPayload } from '@/utils/transfer';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAuth } from '@/context/AuthContext';
+import { getStoragePlanData } from '@/utils/access';
 import { eventDispatcher } from '@/utils/event';
 import { transferManager } from '@/services/transferManager';
 
@@ -20,13 +21,28 @@ export const useBookTransferActions = (
   updateBookTransferProgress: (bookHash: string, progress: ProgressPayload) => void,
 ) => {
   const _ = useTranslation();
-  const { user } = useAuth();
+  const { user, token } = useAuth();
 
   const handleBookUpload = useCallback(
     async (book: Book, _syncBooks = true) => {
       if (!user) {
         eventDispatcher.dispatch('toast', { type: 'info', message: _('Sign in to back up books') });
         return false;
+      }
+      if (token) {
+        try {
+          const storage = getStoragePlanData(token);
+          if (storage.quota > 0 && storage.usage >= storage.quota) {
+            eventDispatcher.dispatch('toast', {
+              type: 'error',
+              timeout: 4000,
+              message: _('Cloud storage quota reached. Free up space before uploading.'),
+            });
+            return false;
+          }
+        } catch {
+          // Ignore malformed tokens and let the server enforce quota.
+        }
       }
       const queued = Boolean(transferManager.queueUpload(book, 1));
       eventDispatcher.dispatch('toast', {
@@ -38,7 +54,7 @@ export const useBookTransferActions = (
       });
       return queued;
     },
-    [_, user],
+    [_, token, user],
   );
 
   const handleBookDownload = useCallback(

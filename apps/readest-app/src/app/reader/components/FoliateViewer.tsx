@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { convertBlobUrlToDataUrl, BookDoc, getDirection } from '@/libs/document';
-import { BookConfig, PageInfo } from '@/types/book';
+import { AnnotationColor, AnnotationStyle, BookConfig, BookNote, PageInfo } from '@/types/book';
 import { FoliateView, wrappedFoliateView } from '@/types/view';
 import { Insets } from '@/types/misc';
 import { useEnv } from '@/context/EnvContext';
@@ -17,11 +17,16 @@ import { usePagination, viewPagination } from '../hooks/usePagination';
 import { useFoliateEvents } from '../hooks/useFoliateEvents';
 import { useProgressSync } from '../hooks/useProgressSync';
 import { useBookmarkSync } from '../hooks/useBookmarkSync';
+import { useAnnotations } from '../hooks/useAnnotations';
 import { useProgressAutoSave } from '../hooks/useProgressAutoSave';
 import { useOpdsProgressSync } from '../hooks/useOpdsProgressSync';
 import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useEinkMode } from '@/hooks/useEinkMode';
+import { getAnnotationSwatch, normalizeAnnotationStyle } from '@/utils/annotation';
+import { eventDispatcher } from '@/utils/event';
+import { getPosition } from '@/utils/sel';
+import AnnotationToolbar, { type ActiveAnnotationPopover } from './AnnotationToolbar';
 import {
   applyFixedlayoutStyles,
   applyImageStyle,
@@ -111,11 +116,24 @@ const FoliateViewer: React.FC<{
   const navSpinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scrollMargins, setScrollMargins] = useState({ top: 0, bottom: 0 });
   const docLoaded = useRef(false);
+  const overlayerClassRef = useRef<{
+    highlight: (rects: unknown, options?: Record<string, unknown>) => SVGElement;
+    underline: (rects: unknown, options?: Record<string, unknown>) => SVGElement;
+    squiggly: (rects: unknown, options?: Record<string, unknown>) => SVGElement;
+  } | null>(null);
+  const renderedAnnotationsRef = useRef<Map<string, string>>(new Map());
+  const selectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [annotationPopover, setAnnotationPopover] = useState<ActiveAnnotationPopover | null>(null);
+  const { annotations, addAnnotation, updateAnnotation, removeAnnotation } =
+    useAnnotations(bookKey);
+  const annotationsRef = useRef<BookNote[]>(annotations);
+  annotationsRef.current = annotations;
 
   // A pending anti-flash timer must not fire setNavigating on an unmounted component.
   useEffect(() => {
     return () => {
       if (navSpinnerTimerRef.current) clearTimeout(navSpinnerTimerRef.current);
+      if (selectionTimerRef.current) clearTimeout(selectionTimerRef.current);
     };
   }, []);
 
@@ -181,6 +199,7 @@ const FoliateViewer: React.FC<{
   }, [bookKey, setProgress]);
 
   const progressRelocateHandler = (event: Event) => {
+    setAnnotationPopover(null);
     // Always stash the latest detail; if another rAF is already pending
     // it'll pick this up and the intermediate states are skipped.
     pendingRelocateRef.current = event as CustomEvent;
@@ -360,10 +379,248 @@ const FoliateViewer: React.FC<{
           passive: false,
         });
         detail.doc.addEventListener('touchcancel', handleTouchCancel.bind(null, bookKey));
+        const scheduleSelectionCapture = () => {
+          if (selectionTimerRef.current) clearTimeout(selectionTimerRef.current);
+          selectionTimerRef.current = setTimeout(() => {
+            selectionTimerRef.current = null;
+            captureIframeSelection(detail.doc, detail.index);
+          }, 90);
+        };
+        detail.doc.addEventListener('mouseup', scheduleSelectionCapture);
+        detail.doc.addEventListener('touchend', scheduleSelectionCapture, { passive: true });
         registerBrightnessListeners(detail.doc);
       }
     }
   };
+
+  const clearDocSelection = useCallback(() => {
+    try {
+      const contents = viewRef.current?.renderer?.getContents?.() ?? [];
+      for (const { doc } of contents) {
+        doc?.defaultView?.getSelection?.()?.removeAllRanges();
+      }
+    } catch {
+      // Ignore detached iframe selection cleanup errors.
+    }
+  }, []);
+
+  const captureIframeSelection = useCallback(
+    (doc: Document, sectionIndex?: number) => {
+      const view = viewRef.current;
+      const container = containerRef.current;
+      if (!view || !container || sectionIndex === undefined) return;
+      const sel = doc.defaultView?.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setAnnotationPopover((current) => (current?.existing ? current : null));
+        return;
+      }
+      const text = sel.toString().trim();
+      if (!text) return;
+      const range = sel.getRangeAt(0).cloneRange();
+      let cfi = '';
+      try {
+        cfi = view.getCFI(sectionIndex, range);
+      } catch {
+        return;
+      }
+      if (!cfi) return;
+      const containerRect = container.getBoundingClientRect();
+      const isVertical = Boolean(getViewSettings(bookKey)?.vertical);
+      const anchorPosition = getPosition(range, containerRect, 12, isVertical);
+      const existing = annotationsRef.current.find((item) => item.cfi === cfi);
+      const currentPage = getProgress(bookKey)?.page || getProgress(bookKey)?.pageinfo?.current;
+      setAnnotationPopover({
+        text,
+        cfi,
+        page: currentPage || undefined,
+        existing,
+        anchorPosition,
+        containerRect: {
+          top: containerRect.top,
+          right: containerRect.right,
+          bottom: containerRect.bottom,
+          left: containerRect.left,
+        },
+      });
+    },
+    [bookKey, getProgress, getViewSettings],
+  );
+
+  const syncOverlayerAnnotations = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const nextRendered = new Map<string, string>();
+    for (const annotation of annotationsRef.current) {
+      if (!annotation.cfi) continue;
+      const signature = `${annotation.color ?? ''}|${annotation.style ?? ''}|${annotation.note ?? ''}`;
+      nextRendered.set(annotation.cfi, signature);
+    }
+
+    for (const [cfi] of renderedAnnotationsRef.current) {
+      if (!nextRendered.has(cfi)) {
+        void view.deleteAnnotation({ value: cfi }).catch(() => {});
+      }
+    }
+
+    for (const annotation of annotationsRef.current) {
+      if (!annotation.cfi) continue;
+      const signature = nextRendered.get(annotation.cfi)!;
+      if (renderedAnnotationsRef.current.get(annotation.cfi) !== signature) {
+        void view
+          .addAnnotation({
+            value: annotation.cfi,
+            color: annotation.color,
+            style: annotation.style,
+            note: annotation.note,
+          })
+          .catch(() => {});
+      }
+    }
+
+    renderedAnnotationsRef.current = nextRendered;
+  }, []);
+
+  const createOverlayHandler = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    for (const annotation of annotationsRef.current) {
+      if (!annotation.cfi) continue;
+      void view
+        .addAnnotation({
+          value: annotation.cfi,
+          color: annotation.color,
+          style: annotation.style,
+          note: annotation.note,
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const drawAnnotationHandler = useCallback(
+    (event: Event) => {
+      const OverlayerClass = overlayerClassRef.current;
+      if (!OverlayerClass) return;
+      const { draw, annotation } = (
+        event as CustomEvent<{
+          draw: (
+            func: (rects: unknown, options?: Record<string, unknown>) => SVGElement,
+            opts?: Record<string, unknown>,
+          ) => void;
+          annotation: { color?: string; style?: string };
+        }>
+      ).detail;
+      const swatch = getAnnotationSwatch(annotation.color);
+      const style = normalizeAnnotationStyle(annotation.style);
+      const viewSettings = getViewSettings(bookKey);
+      const isVertical = Boolean(viewSettings?.vertical);
+      const writingMode = viewSettings?.writingMode;
+      if (style === 'underline') {
+        draw(OverlayerClass.underline, { color: swatch.border, writingMode });
+      } else if (style === 'squiggly') {
+        draw(OverlayerClass.squiggly, { color: swatch.border, writingMode });
+      } else {
+        draw(OverlayerClass.highlight, { color: swatch.fill, vertical: isVertical });
+      }
+    },
+    [bookKey, getViewSettings],
+  );
+
+  const showAnnotationHandler = useCallback(
+    (event: Event) => {
+      const container = containerRef.current;
+      if (!container) return;
+      const { value, range } = (
+        event as CustomEvent<{ value: string; index: number; range: Range }>
+      ).detail;
+      const existing = annotationsRef.current.find((item) => item.cfi === value);
+      if (!existing || !range) return;
+      const containerRect = container.getBoundingClientRect();
+      const isVertical = Boolean(getViewSettings(bookKey)?.vertical);
+      const anchorPosition = getPosition(range, containerRect, 12, isVertical);
+      setAnnotationPopover({
+        text: existing.text ?? range.toString().trim(),
+        cfi: value,
+        page: existing.page,
+        existing,
+        anchorPosition,
+        containerRect: {
+          top: containerRect.top,
+          right: containerRect.right,
+          bottom: containerRect.bottom,
+          left: containerRect.left,
+        },
+        openNoteEditor: Boolean(existing.note),
+      });
+    },
+    [bookKey, getViewSettings],
+  );
+
+  const handleHighlightAction = useCallback(
+    async (color: AnnotationColor, style: AnnotationStyle) => {
+      if (!annotationPopover) return;
+      if (annotationPopover.existing) {
+        await updateAnnotation(annotationPopover.existing.id, { color, style });
+      } else {
+        await addAnnotation({
+          cfi: annotationPopover.cfi,
+          text: annotationPopover.text,
+          color,
+          style,
+          page: annotationPopover.page,
+        });
+      }
+      clearDocSelection();
+      setAnnotationPopover(null);
+    },
+    [addAnnotation, annotationPopover, clearDocSelection, updateAnnotation],
+  );
+
+  const handleSaveAnnotationNote = useCallback(
+    async (note: string, color: AnnotationColor, style: AnnotationStyle) => {
+      if (!annotationPopover) return;
+      if (annotationPopover.existing) {
+        await updateAnnotation(annotationPopover.existing.id, { note, color, style });
+      } else {
+        await addAnnotation({
+          cfi: annotationPopover.cfi,
+          text: annotationPopover.text,
+          color,
+          style,
+          note,
+          page: annotationPopover.page,
+        });
+      }
+      clearDocSelection();
+      setAnnotationPopover(null);
+    },
+    [addAnnotation, annotationPopover, clearDocSelection, updateAnnotation],
+  );
+
+  const handleDeleteAnnotation = useCallback(async () => {
+    if (!annotationPopover?.existing) return;
+    await removeAnnotation(annotationPopover.existing.id);
+    setAnnotationPopover(null);
+  }, [annotationPopover, removeAnnotation]);
+
+  const handleCopySelection = useCallback(() => {
+    if (!annotationPopover?.text) return;
+    void navigator.clipboard
+      ?.writeText(annotationPopover.text)
+      .then(() => {
+        eventDispatcher.dispatch('toast', {
+          type: 'info',
+          timeout: 1800,
+          message: _('Copied to clipboard'),
+        });
+      })
+      .catch(() => {});
+    clearDocSelection();
+    setAnnotationPopover(null);
+  }, [annotationPopover, clearDocSelection, _]);
+
+  useEffect(() => {
+    syncOverlayerAnnotations();
+  }, [annotations, syncOverlayerAnnotations]);
 
   const evalInlineScripts = (doc: Document) => {
     if (doc.defaultView && doc.defaultView.frameElement) {
@@ -520,6 +777,9 @@ const FoliateViewer: React.FC<{
     onLoad: docLoadHandler,
     onStabilized: stabilizedHandler,
     onRelocate: progressRelocateHandler,
+    onCreateOverlay: createOverlayHandler,
+    onDrawAnnotation: drawAnnotationHandler,
+    onShowAnnotation: showAnnotationHandler,
     onNavigateStart: navigateStartHandler,
     onNavigateEnd: navigateEndHandler,
   });
@@ -532,7 +792,11 @@ const FoliateViewer: React.FC<{
 
     const openBook = async () => {
       console.log('Opening book', bookKey);
-      await import('foliate-js/view.js');
+      const [, overlayerMod] = await Promise.all([
+        import('foliate-js/view.js'),
+        import('foliate-js/overlayer.js'),
+      ]);
+      overlayerClassRef.current = overlayerMod.Overlayer;
       const view = wrappedFoliateView(document.createElement('foliate-view') as FoliateView);
       view.id = `foliate-view-${bookKey}`;
       containerRef.current?.appendChild(view);
@@ -639,6 +903,7 @@ const FoliateViewer: React.FC<{
         await view.goToFraction(0);
       }
       setViewInited(bookKey, true);
+      syncOverlayerAnnotations();
     };
 
     openBook();
@@ -816,6 +1081,16 @@ const FoliateViewer: React.FC<{
         {...mouseHandlers}
         {...touchHandlers}
       />
+      {annotationPopover && (
+        <AnnotationToolbar
+          popover={annotationPopover}
+          onHighlight={handleHighlightAction}
+          onSaveNote={handleSaveAnnotationNote}
+          onDelete={annotationPopover.existing ? handleDeleteAnnotation : undefined}
+          onCopy={handleCopySelection}
+          onDismiss={() => setAnnotationPopover(null)}
+        />
+      )}
       <BrightnessOverlay visible={overlayVisible} level={overlayLevel} />
       {((!docLoaded.current && loading) || navigating || viewState?.loading) && (
         <div className='absolute left-0 top-0 z-10 flex h-full w-full items-center justify-center'>

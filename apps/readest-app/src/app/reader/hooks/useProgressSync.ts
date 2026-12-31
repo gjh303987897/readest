@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { useEnv } from '@/context/EnvContext';
 import { useSync } from '@/hooks/useSync';
-import type { BookConfig } from '@/types/book';
+import type { BookConfig, ViewSettings } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { useBookProgress } from '@/store/readerProgressStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { CFI } from '@/libs/document';
 import { debounce } from '@/utils/debounce';
 import { eventDispatcher } from '@/utils/event';
-import { SYNC_PROGRESS_INTERVAL_SEC } from '@/services/constants';
+import { DEFAULT_BOOK_SEARCH_CONFIG, SYNC_PROGRESS_INTERVAL_SEC } from '@/services/constants';
 import { isMalformedLocationCfi } from '@/utils/cfi';
+import { serializeConfig } from '@/utils/serializer';
 
 // Backoff schedule for the first-pull retry on book open. After these
 // attempts the gate releases unconditionally so the user's progress can
@@ -20,15 +23,23 @@ const PULL_RETRY_DELAYS_MS = [1500, 4000, 10000];
 
 export const useProgressSync = (bookKey: string) => {
   const _ = useTranslation();
+  const { envConfig } = useEnv();
   // Per-field selectors avoid subscribing this hook's host (FoliateViewer)
   // to the WHOLE bookDataStore — saveConfig writes booksData on every
   // throttled save and would otherwise re-render the entire reader subtree.
   const getConfig = useBookDataStore((s) => s.getConfig);
+  const setConfig = useBookDataStore((s) => s.setConfig);
+  const saveConfig = useBookDataStore((s) => s.saveConfig);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const getView = useReaderStore((s) => s.getView);
+  const setViewSettings = useReaderStore((s) => s.setViewSettings);
   const setHoveredBookKey = useReaderStore((s) => s.setHoveredBookKey);
   const { syncedConfigs, syncConfigs } = useSync(bookKey);
   const { user } = useAuth();
+  const bookId = bookKey.split('-')[0]!;
+  const bookViewSettings = useBookDataStore(
+    (s) => s.booksData?.[bookId]?.config?.viewSettings ?? null,
+  );
   // Reactive subscription on this book's progress so the effects below
   // (auto-push debounce, initial pull) re-run when the user turns the
   // page. Reads from readerProgressStore, not readerStore — see
@@ -53,11 +64,26 @@ export const useProgressSync = (bookKey: string) => {
     if (!config || !book || book.cacheOnly || !user) return;
     const bookHash = book.hash;
     const metaHash = book.metaHash;
+    const globalViewSettings = useSettingsStore.getState().settings?.globalViewSettings;
+    let syncedViewSettings: Partial<ViewSettings> | undefined;
+    if (config.viewSettings && globalViewSettings) {
+      try {
+        const compressed = JSON.parse(
+          serializeConfig(config, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG),
+        ) as Partial<BookConfig>;
+        if (compressed.viewSettings !== undefined) {
+          syncedViewSettings = compressed.viewSettings;
+        }
+      } catch {
+        syncedViewSettings = undefined;
+      }
+    }
     const progressConfig: BookConfig = {
       bookHash,
       metaHash,
       progress: config.progress,
       location: config.location,
+      ...(syncedViewSettings !== undefined ? { viewSettings: syncedViewSettings } : {}),
       updatedAt: config.updatedAt,
     };
     // The /api/sync POST handler piggybacks books.progress + books.updated_at
@@ -162,7 +188,17 @@ export const useProgressSync = (bookKey: string) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookKey]);
 
-  // Push: auto-push progress when progress changes with a debounce
+  // Push: auto-push progress or per-book viewSettings when either changes
+  const viewSettingsSignature = bookViewSettings ? JSON.stringify(bookViewSettings) : '';
+  const lastViewSettingsSignature = useRef(viewSettingsSignature);
+  useEffect(() => {
+    if (!user || !bookViewSettings) return;
+    if (lastViewSettingsSignature.current === viewSettingsSignature) return;
+    lastViewSettingsSignature.current = viewSettingsSignature;
+    if (configPulled.current) handleAutoSync();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewSettingsSignature, user]);
+
   useEffect(() => {
     if (!progress?.location || !user) return;
     handleAutoSync();
@@ -212,6 +248,27 @@ export const useProgressSync = (bookKey: string) => {
             });
           }
         }
+      }
+      if (
+        syncedConfig.viewSettings &&
+        Object.keys(syncedConfig.viewSettings).length > 0 &&
+        syncedConfig.updatedAt > (config.updatedAt ?? 0)
+      ) {
+        const settings = useSettingsStore.getState().settings;
+        const mergedViewSettings = {
+          ...(settings?.globalViewSettings ?? {}),
+          ...(config.viewSettings ?? {}),
+          ...syncedConfig.viewSettings,
+        } as ViewSettings;
+        lastViewSettingsSignature.current = JSON.stringify(mergedViewSettings);
+        setViewSettings?.(bookKey, mergedViewSettings);
+        setConfig?.(bookKey, { viewSettings: mergedViewSettings });
+        await saveConfig?.(
+          envConfig,
+          bookKey,
+          { ...config, viewSettings: mergedViewSettings },
+          settings,
+        );
       }
     }
   };
