@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
   >(),
   pushRouter: vi.fn(),
   user: { id: 'u-stats', email: 'stats@example.com' } as { id: string; email: string } | null,
+  appService: null as {
+    hasWindowBar?: boolean;
+    hasTrafficLight?: boolean;
+    isMacOSApp?: boolean;
+  } | null,
 }));
 
 vi.mock('@/libs/readingStatsSync', () => ({
@@ -89,7 +94,7 @@ vi.mock('@/context/AuthContext', () => ({
 }));
 
 vi.mock('@/context/EnvContext', () => ({
-  useEnv: () => ({ appService: null, envConfig: {} }),
+  useEnv: () => ({ appService: mocks.appService, envConfig: {} }),
 }));
 
 vi.mock('@/hooks/useAppRouter', () => ({
@@ -105,7 +110,7 @@ vi.mock('@/hooks/useTheme', () => ({
 }));
 
 vi.mock('@/hooks/useTrafficLight', () => ({
-  useTrafficLight: () => {},
+  useTrafficLight: () => ({ isTrafficLightVisible: false }),
 }));
 
 vi.mock('@/hooks/useTranslation', () => ({
@@ -488,5 +493,26 @@ describe('ReadingStatsPage UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to Library' }));
     expect(mocks.pushRouter).toHaveBeenCalledWith('/library');
+  });
+
+  it('reserves non-overlapping right padding for desktop WindowButtons without sm:px-6 override', () => {
+    mocks.appService = {
+      hasWindowBar: true,
+      hasTrafficLight: false,
+      isMacOSApp: false,
+    };
+    try {
+      const { container } = render(<ReadingStatsPage />);
+      const header = container.querySelector('header');
+      expect(header).toBeTruthy();
+      expect(header?.className).toContain('ps-4');
+      expect(header?.className).toContain('sm:ps-6');
+      expect(header?.className).toContain('pe-36');
+      expect(header?.className).toContain('sm:pe-40');
+      expect(header?.className).not.toContain('sm:px-6');
+      expect(container.querySelector('.window-buttons')).toBeTruthy();
+    } finally {
+      mocks.appService = null;
+    }
   });
 });

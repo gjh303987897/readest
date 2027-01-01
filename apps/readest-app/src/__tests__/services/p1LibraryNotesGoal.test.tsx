@@ -48,7 +48,7 @@ vi.mock('@/hooks/useTheme', () => ({
 }));
 
 vi.mock('@/hooks/useTrafficLight', () => ({
-  useTrafficLight: () => {},
+  useTrafficLight: () => ({ isTrafficLightVisible: false }),
 }));
 
 vi.mock('@/hooks/useTranslation', () => ({

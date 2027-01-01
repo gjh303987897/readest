@@ -102,7 +102,7 @@ export default function ReadingStatsPage() {
 
   useLibrary();
   useTheme({ systemUIVisible: settings.alwaysShowStatusBar, appThemeColor: 'base-100' });
-  useTrafficLight();
+  const isTrafficLightVisible = Boolean(useTrafficLight(headerRef)?.isTrafficLightVisible);
 
   const library = useLibraryStore((s) => s.library);
   const { hasPin, isUnlocked: privacyUnlocked } = usePrivacyStore();
@@ -211,7 +211,9 @@ export default function ReadingStatsPage() {
     statusBarHeight: 0,
     safeAreaInsets,
   });
-  const showWindowControls = Boolean(appService?.hasWindowBar && !appService?.isMacOSApp);
+  const showWindowControls = Boolean(
+    appService?.hasWindowBar && !appService?.hasTrafficLight && !appService?.isMacOSApp,
+  );
 
   const handleOpenBook = (bookHash: string) => {
     const book = booksByHash.get(bookHash);
@@ -305,8 +307,9 @@ export default function ReadingStatsPage() {
       <header
         ref={headerRef}
         className={clsx(
-          'bg-base-100 border-base-200 relative flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 sm:px-6',
-          showWindowControls && 'pe-36',
+          'bg-base-100 border-base-200 relative flex h-14 shrink-0 select-none items-center justify-between gap-3 border-b ps-4 sm:ps-6',
+          isTrafficLightVisible && '!pl-[88px]',
+          showWindowControls ? 'pe-36 sm:pe-40' : 'pe-4 sm:pe-6',
         )}
       >
         <div className='flex min-w-0 items-center gap-2'>
