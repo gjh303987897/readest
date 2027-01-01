@@ -142,3 +142,56 @@ export const mergeBookRecords = (local: Book, cloud: Book, syncedAt = Date.now()
     coverImageUrl: local.coverImageUrl,
   };
 };
+
+export const applyBatchReadingStatus = (
+  books: Book[],
+  selectedHashes: ReadonlySet<string>,
+  status: BookReadingStatus,
+  now = Date.now(),
+): Book[] =>
+  books.map((book) => {
+    if (!selectedHashes.has(book.hash)) return book;
+    return {
+      ...book,
+      readingStatus: status,
+      readingStatusUpdatedAt: now,
+      updatedAt: now,
+    };
+  });
+
+export const applyBatchShelf = (
+  books: Book[],
+  selectedHashes: ReadonlySet<string>,
+  shelfName: string | null,
+  now = Date.now(),
+): Book[] => {
+  const cleanName = normalizeGroupName(shelfName);
+  const groupId = cleanName ? createGroupId(cleanName) : null;
+  return books.map((book) => {
+    if (!selectedHashes.has(book.hash)) return book;
+    return {
+      ...book,
+      groupId,
+      groupName: cleanName,
+      updatedAt: now,
+    };
+  });
+};
+
+export const applyBatchAddTags = (
+  books: Book[],
+  selectedHashes: ReadonlySet<string>,
+  tagsToAdd: string[],
+  now = Date.now(),
+): Book[] => {
+  const cleanToAdd = normalizeTags(tagsToAdd);
+  if (cleanToAdd.length === 0) return books;
+  return books.map((book) => {
+    if (!selectedHashes.has(book.hash)) return book;
+    return {
+      ...book,
+      tags: normalizeTags([...(book.tags ?? []), ...cleanToAdd]),
+      updatedAt: now,
+    };
+  });
+};

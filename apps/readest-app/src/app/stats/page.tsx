@@ -7,14 +7,17 @@ import {
   BarChart3,
   BookOpen,
   CalendarDays,
+  CheckCircle2,
   Clock,
   Download,
   Flame,
   HardDrive,
   Lock,
+  Pencil,
   RefreshCw,
   ShieldCheck,
   Sun,
+  Target,
   Trash2,
 } from 'lucide-react';
 
@@ -29,10 +32,12 @@ import { useTheme } from '@/hooks/useTheme';
 import { useTrafficLight } from '@/hooks/useTrafficLight';
 import { useTranslation } from '@/hooks/useTranslation';
 import {
+  computeDailyGoalProgress,
   computeReadingStatsSummary,
   exportReadingStatsAsCsv,
   exportReadingStatsAsJson,
   formatLocalDateKey,
+  MAX_DAILY_GOAL_MINUTES,
 } from '@/services/readingStatsService';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePrivacyStore } from '@/store/privacyStore';
@@ -105,10 +110,12 @@ export default function ReadingStatsPage() {
   const {
     initialized,
     buckets,
+    dailyGoalMinutes,
     cloudUsage,
     syncing,
     lastSyncError,
     hydrate,
+    setDailyGoalMinutes,
     syncWithCloud,
     refreshCloudUsage,
     clearAllStats,
@@ -118,6 +125,8 @@ export default function ReadingStatsPage() {
   const [selectedDay, setSelectedDay] = useState<DailyReadingPoint | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingStats, setClearingStats] = useState(false);
+  const [editingGoal, setEditingGoal] = useState(false);
+  const [goalInput, setGoalInput] = useState('');
 
   useEffect(() => {
     void hydrate().then(() => {
@@ -142,6 +151,16 @@ export default function ReadingStatsPage() {
   const summary = useMemo(
     () => computeReadingStatsSummary(Object.values(buckets), range, booksByHash),
     [buckets, range, booksByHash],
+  );
+
+  const goalProgress = useMemo(
+    () =>
+      computeDailyGoalProgress(
+        Object.values(buckets),
+        dailyGoalMinutes,
+        summary.dailySeries.map((item) => item.date),
+      ),
+    [buckets, dailyGoalMinutes, summary.dailySeries],
   );
 
   const maxDailySeconds = useMemo(
@@ -259,6 +278,24 @@ export default function ReadingStatsPage() {
   };
 
   const hasAnyStats = Object.values(buckets).some((b) => !b.deletedAt && b.durationSeconds > 0);
+  const ringRadius = 26;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringDashOffset =
+    ringCircumference -
+    (Math.min(100, Math.max(0, goalProgress.percent)) / 100) * ringCircumference;
+
+  const handleSaveGoal = (minutes: number) => {
+    setDailyGoalMinutes(minutes);
+    setEditingGoal(false);
+    eventDispatcher.dispatch('toast', {
+      type: 'info',
+      timeout: 2200,
+      message:
+        minutes > 0
+          ? _('Daily reading goal set to {{minutes}}m', { minutes: String(minutes) })
+          : _('Daily reading goal disabled'),
+    });
+  };
 
   return (
     <main
@@ -412,6 +449,140 @@ export default function ReadingStatsPage() {
                 })}
               </p>
             </article>
+          </section>
+
+          {/* Daily Reading Goal Card */}
+          <section className='bg-base-100 eink-bordered rounded-xl border border-base-200 p-4 sm:p-5'>
+            <div className='flex flex-wrap items-center justify-between gap-4'>
+              <div className='flex min-w-0 items-center gap-4'>
+                <div className='relative flex h-16 w-16 shrink-0 items-center justify-center'>
+                  <svg className='h-16 w-16 -rotate-90' viewBox='0 0 64 64' aria-hidden='true'>
+                    <circle
+                      cx='32'
+                      cy='32'
+                      r={ringRadius}
+                      fill='none'
+                      stroke='currentColor'
+                      strokeWidth='5'
+                      className='text-base-200'
+                    />
+                    {goalProgress.goalMinutes > 0 && (
+                      <circle
+                        cx='32'
+                        cy='32'
+                        r={ringRadius}
+                        fill='none'
+                        stroke='currentColor'
+                        strokeWidth='5'
+                        strokeLinecap='round'
+                        strokeDasharray={ringCircumference}
+                        strokeDashoffset={ringDashOffset}
+                        className={goalProgress.reached ? 'text-success' : 'text-base-content/80'}
+                      />
+                    )}
+                  </svg>
+                  <span className='absolute text-xs font-semibold tabular-nums'>
+                    {goalProgress.goalMinutes > 0 ? `${goalProgress.percent}%` : '—'}
+                  </span>
+                </div>
+
+                <div className='min-w-0'>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <Target aria-hidden='true' className='text-base-content/70 h-4 w-4 shrink-0' />
+                    <h2 className='text-sm font-semibold'>{_('Daily Reading Goal')}</h2>
+                    {goalProgress.reached && (
+                      <span className='bg-base-200 text-success eink-bordered inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium'>
+                        <CheckCircle2 aria-hidden='true' className='h-3 w-3' />
+                        {_('Goal reached!')}
+                      </span>
+                    )}
+                  </div>
+                  <p className='text-base-content/70 mt-1 text-xs tabular-nums'>
+                    {goalProgress.goalMinutes > 0
+                      ? _('Today: {{today}} / {{goal}}', {
+                          today: formatReadingDuration(goalProgress.todaySeconds, _),
+                          goal: formatReadingDuration(goalProgress.goalSeconds, _),
+                        })
+                      : _('Set a daily target to build a consistent reading habit.')}
+                  </p>
+                  {goalProgress.goalMinutes > 0 && (
+                    <p className='text-base-content/55 mt-0.5 text-xs tabular-nums'>
+                      {_('Goal streak: {{streak}}d · Met {{met}} day(s) in range', {
+                        streak: String(goalProgress.goalStreak),
+                        met: String(goalProgress.daysMetInRange),
+                      })}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type='button'
+                className='btn btn-ghost btn-sm eink-bordered shrink-0 gap-1.5'
+                onClick={() => {
+                  setGoalInput(String(dailyGoalMinutes || 30));
+                  setEditingGoal((prev) => !prev);
+                }}
+              >
+                <Pencil aria-hidden='true' className='h-3.5 w-3.5' />
+                <span>{_('Edit Goal')}</span>
+              </button>
+            </div>
+
+            {editingGoal && (
+              <div className='border-base-200 mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3'>
+                <div className='flex flex-wrap items-center gap-1.5'>
+                  {[15, 30, 45, 60, 90].map((preset) => (
+                    <button
+                      key={preset}
+                      type='button'
+                      className={clsx(
+                        'btn btn-xs eink-bordered',
+                        dailyGoalMinutes === preset ? 'btn-contrast' : 'btn-ghost',
+                      )}
+                      onClick={() => handleSaveGoal(preset)}
+                    >
+                      {_('{{m}}m', { m: String(preset) })}
+                    </button>
+                  ))}
+                  <button
+                    type='button'
+                    className={clsx(
+                      'btn btn-xs eink-bordered',
+                      dailyGoalMinutes === 0 ? 'btn-contrast' : 'btn-ghost',
+                    )}
+                    onClick={() => handleSaveGoal(0)}
+                  >
+                    {_('Off')}
+                  </button>
+                </div>
+
+                <form
+                  className='flex items-center gap-1.5'
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const parsed = Number.parseInt(goalInput, 10);
+                    if (Number.isFinite(parsed) && parsed >= 5) {
+                      handleSaveGoal(Math.min(MAX_DAILY_GOAL_MINUTES, parsed));
+                    }
+                  }}
+                >
+                  <input
+                    type='number'
+                    min={5}
+                    max={MAX_DAILY_GOAL_MINUTES}
+                    value={goalInput}
+                    aria-label={_('Daily Goal Minutes')}
+                    className='input input-bordered input-xs eink-bordered w-20 tabular-nums'
+                    onChange={(event) => setGoalInput(event.target.value)}
+                  />
+                  <span className='text-base-content/60 text-xs'>{_('min/day')}</span>
+                  <button type='submit' className='btn btn-contrast btn-xs'>
+                    {_('Save')}
+                  </button>
+                </form>
+              </div>
+            )}
           </section>
 
           {/* Daily Reading Trend Chart */}

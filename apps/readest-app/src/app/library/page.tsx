@@ -7,6 +7,7 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  CheckSquare,
   CirclePlus,
   Cloud,
   CloudDownload,
@@ -20,6 +21,7 @@ import {
   LogIn,
   LogOut,
   MoreVertical,
+  NotebookText,
   Pencil,
   RefreshCw,
   Search,
@@ -78,17 +80,23 @@ import OpdsOverwriteDialog from './components/OpdsOverwriteDialog';
 import { downloadOpdsPublication, type OpdsPublication } from '@/services/opdsService';
 import { useReaderStore } from '@/store/readerStore';
 import { usePrivacyStore } from '@/store/privacyStore';
+import { useReadingStatsStore } from '@/store/readingStatsStore';
+import { computeDailyGoalProgress } from '@/services/readingStatsService';
 import { useBooksSync } from './hooks/useBooksSync';
 import { useBookTransferActions } from './hooks/useBookTransferActions';
 import { getBookStorageStatus } from './utils/bookStorageStatus';
 import { transferManager } from '@/services/transferManager';
 import {
+  applyBatchAddTags,
+  applyBatchReadingStatus,
+  applyBatchShelf,
   collectLibraryGroups,
   collectLibraryTags,
   createGroupId,
   getEffectiveReadingStatus,
   normalizeTags,
 } from '@/utils/bookOrganization';
+import BatchActionBar from './components/BatchActionBar';
 import LibraryFilterBar, {
   UNGROUPED_FILTER_VALUE,
   type StatusFilterValue,
@@ -114,7 +122,10 @@ const LibraryPage = () => {
   const checkOpenWithBooks = useLibraryStore((state) => state.checkOpenWithBooks);
   const setCheckOpenWithBooks = useLibraryStore((state) => state.setCheckOpenWithBooks);
   const clearBookData = useBookDataStore((state) => state.clearBookData);
-  const { hasPin, isUnlocked, hiddenBookHashes, lock, unhideBook } = usePrivacyStore();
+  const { hasPin, isUnlocked, vaultKey, hiddenBookHashes, lock, unhideBook } = usePrivacyStore();
+  const statsBuckets = useReadingStatsStore((state) => state.buckets);
+  const dailyGoalMinutes = useReadingStatsStore((state) => state.dailyGoalMinutes);
+  const hydrateReadingStats = useReadingStatsStore((state) => state.hydrate);
   const { selectFiles } = useFileSelector(appService, _);
   const { pullLibrary, pushLibrary } = useBooksSync();
   const [query, setQuery] = useState('');
@@ -122,6 +133,9 @@ const LibraryPage = () => {
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>('all');
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedHashes, setSelectedHashes] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [importing, setImporting] = useState(false);
   const [busyBookHash, setBusyBookHash] = useState<string | null>(null);
@@ -552,6 +566,215 @@ const LibraryPage = () => {
     }
   };
 
+  useEffect(() => {
+    void hydrateReadingStats();
+  }, [hydrateReadingStats]);
+
+  useEffect(() => {
+    if (!selectionMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !batchBusy) {
+        setSelectionMode(false);
+        setSelectedHashes(new Set());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectionMode, batchBusy]);
+
+  const dailyGoalProgress = useMemo(
+    () => computeDailyGoalProgress(Object.values(statsBuckets), dailyGoalMinutes, []),
+    [statsBuckets, dailyGoalMinutes],
+  );
+
+  const selectedBooks = useMemo(
+    () => library.filter((book) => selectedHashes.has(book.hash)),
+    [library, selectedHashes],
+  );
+
+  const toggleBookSelection = (hash: string) => {
+    setSelectedHashes((prev) => {
+      const next = new Set(prev);
+      if (next.has(hash)) next.delete(hash);
+      else next.add(hash);
+      return next;
+    });
+  };
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedHashes(new Set());
+  };
+
+  const persistBatchLibrary = async (nextFullLibrary: Book[], toastMessage: string) => {
+    useLibraryStore.getState().setLibrary(nextFullLibrary);
+    if (appService) await appService.saveLibraryBooks(nextFullLibrary);
+    await pushLibrary();
+    eventDispatcher.dispatch('toast', { type: 'info', timeout: 2200, message: toastMessage });
+  };
+
+  const handleBatchStatus = async (status: BookReadingStatus) => {
+    if (batchBusy || selectedHashes.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const full = useLibraryStore.getState().library;
+      const updated = applyBatchReadingStatus(full, selectedHashes, status);
+      await persistBatchLibrary(
+        updated,
+        _('Updated {{count}} book(s)', { count: String(selectedHashes.size) }),
+      );
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchShelf = async (shelfName: string | null) => {
+    if (batchBusy || selectedHashes.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const full = useLibraryStore.getState().library;
+      const updated = applyBatchShelf(full, selectedHashes, shelfName);
+      await persistBatchLibrary(
+        updated,
+        _('Updated {{count}} book(s)', { count: String(selectedHashes.size) }),
+      );
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchAddTags = async (tags: string[]) => {
+    if (batchBusy || selectedHashes.size === 0 || tags.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const full = useLibraryStore.getState().library;
+      const updated = applyBatchAddTags(full, selectedHashes, tags);
+      await persistBatchLibrary(
+        updated,
+        _('Updated {{count}} book(s)', { count: String(selectedHashes.size) }),
+      );
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchUpload = async () => {
+    if (!user || batchBusy) return;
+    const targets = selectedBooks.filter((b) => !b.uploadedAt && b.downloadedAt);
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    let okCount = 0;
+    try {
+      for (const book of targets) {
+        const ok = await handleBookUpload(book, true);
+        if (ok) okCount += 1;
+      }
+      eventDispatcher.dispatch('toast', {
+        type: 'info',
+        message: _('Uploaded {{count}} book(s)', { count: String(okCount) }),
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchDownload = async () => {
+    if (!user || batchBusy) return;
+    const targets = selectedBooks.filter((b) => b.uploadedAt && !b.downloadedAt);
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    let okCount = 0;
+    try {
+      for (const book of targets) {
+        const ok = await handleBookDownload(book, { queued: false });
+        if (ok) okCount += 1;
+      }
+      eventDispatcher.dispatch('toast', {
+        type: 'info',
+        message: _('Downloaded {{count}} book(s)', { count: String(okCount) }),
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchPrivacy = async (hide: boolean) => {
+    if (batchBusy || !hasPin || !isUnlocked || !vaultKey) return;
+    const targets = selectedBooks.filter((b) =>
+      hide ? !hiddenBookHashes.includes(b.hash) : hiddenBookHashes.includes(b.hash),
+    );
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    try {
+      for (const book of targets) {
+        if (hide) {
+          await migrateBookToVault(book, { appService, isLoggedIn: Boolean(user) });
+        } else {
+          await migrateBookFromVault(book, { appService, isLoggedIn: Boolean(user) });
+        }
+      }
+      eventDispatcher.dispatch('toast', {
+        type: 'info',
+        message: hide
+          ? _('Hidden {{count}} book(s)', { count: String(targets.length) })
+          : _('Unhidden {{count}} book(s)', { count: String(targets.length) }),
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchDelete = async (scope: 'local' | 'both') => {
+    if (!appService || batchBusy || selectedBooks.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const deletedHashes: string[] = [];
+      for (const book of selectedBooks) {
+        if (scope === 'local') {
+          if (!book.downloadedAt) continue;
+          await appService.deleteBook(book, 'local');
+          await updateBook(envConfig, { ...book, downloadedAt: null });
+          clearBookData(book.hash);
+          deletedHashes.push(book.hash);
+        } else {
+          await appService.deleteBook(book, user ? 'both' : 'local');
+          await updateBook(envConfig, {
+            ...book,
+            deletedAt: Date.now(),
+            downloadedAt: null,
+            coverDownloadedAt: null,
+            uploadedAt: user ? null : book.uploadedAt,
+          });
+          deletedHashes.push(book.hash);
+        }
+      }
+      if (scope === 'both') {
+        await pushLibrary();
+        for (const hash of deletedHashes) {
+          if (usePrivacyStore.getState().isBookHidden(hash)) {
+            await unhideBook(hash);
+          }
+          clearBookData(hash);
+        }
+        if (user) void refresh();
+      }
+      setSelectedHashes(new Set());
+      eventDispatcher.dispatch('toast', {
+        type: 'info',
+        message:
+          scope === 'local'
+            ? _('Removed local copies of {{count}} book(s)', {
+                count: String(deletedHashes.length),
+              })
+            : _('Deleted {{count}} book(s)', { count: String(deletedHashes.length) }),
+      });
+    } catch {
+      notifyError(_('Failed to delete book'));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   return (
     <main className='library-main bg-base-100 text-base-content full-height flex min-h-0 flex-col'>
       <header
@@ -641,15 +864,81 @@ const LibraryPage = () => {
         </div>
 
         <div className='macos-toolbar-group exclude-title-bar-mousedown flex shrink-0 items-center gap-1 sm:gap-2'>
+          {dailyGoalProgress.goalMinutes > 0 ? (
+            <button
+              type='button'
+              className='btn btn-ghost btn-sm eink-bordered h-9 min-h-9 gap-1.5 px-2.5'
+              title={_('Reading Statistics')}
+              aria-label={_('Reading Statistics')}
+              onClick={() => router.push('/stats')}
+            >
+              <svg className='h-4 w-4 shrink-0 -rotate-90' viewBox='0 0 20 20' aria-hidden='true'>
+                <circle
+                  cx='10'
+                  cy='10'
+                  r='7.5'
+                  fill='none'
+                  stroke='currentColor'
+                  strokeWidth='2.2'
+                  className='text-base-300'
+                />
+                <circle
+                  cx='10'
+                  cy='10'
+                  r='7.5'
+                  fill='none'
+                  stroke='currentColor'
+                  strokeWidth='2.2'
+                  strokeLinecap='round'
+                  strokeDasharray={2 * Math.PI * 7.5}
+                  strokeDashoffset={
+                    2 * Math.PI * 7.5 - (dailyGoalProgress.percent / 100) * (2 * Math.PI * 7.5)
+                  }
+                  className={dailyGoalProgress.reached ? 'text-success' : 'text-base-content/80'}
+                />
+              </svg>
+              <span className='hidden text-xs font-medium tabular-nums md:inline'>
+                {Math.round(dailyGoalProgress.todaySeconds / 60)}/{dailyGoalProgress.goalMinutes}m
+              </span>
+            </button>
+          ) : (
+            <button
+              type='button'
+              className='btn btn-ghost btn-square h-9 min-h-9 w-9'
+              title={_('Reading Statistics')}
+              aria-label={_('Reading Statistics')}
+              onClick={() => router.push('/stats')}
+            >
+              <BarChart3 className='h-4 w-4' />
+            </button>
+          )}
           <button
             type='button'
             className='btn btn-ghost btn-square h-9 min-h-9 w-9'
-            title={_('Reading Statistics')}
-            aria-label={_('Reading Statistics')}
-            onClick={() => router.push('/stats')}
+            title={_('Notes & Highlights')}
+            aria-label={_('Notes & Highlights')}
+            onClick={() => router.push('/notes')}
           >
-            <BarChart3 className='h-4 w-4' />
+            <NotebookText className='h-4 w-4' />
           </button>
+          {libraryLoaded && !opdsLogin && library.length > 0 && (
+            <button
+              type='button'
+              className={clsx(
+                'btn btn-ghost btn-square h-9 min-h-9 w-9',
+                selectionMode && 'bg-base-200 eink-bordered',
+              )}
+              title={selectionMode ? _('Done Selecting') : _('Select Books')}
+              aria-label={selectionMode ? _('Done Selecting') : _('Select Books')}
+              aria-pressed={selectionMode}
+              onClick={() => {
+                if (selectionMode) exitSelectionMode();
+                else setSelectionMode(true);
+              }}
+            >
+              <CheckSquare className='h-4 w-4' />
+            </button>
+          )}
           {hasPin && (
             <button
               type='button'
@@ -690,6 +979,12 @@ const LibraryPage = () => {
                 label={_('Reading Statistics')}
                 Icon={<BarChart3 className='h-4 w-4' />}
                 onClick={() => router.push('/stats')}
+              />
+              <MenuItem
+                transient
+                label={_('Notes & Highlights')}
+                Icon={<NotebookText className='h-4 w-4' />}
+                onClick={() => router.push('/notes')}
               />
               {user && (
                 <MenuItem
@@ -846,24 +1141,49 @@ const LibraryPage = () => {
                       ? _('Stored locally and backed up')
                       : _('Stored locally')
                     : _('Stored in cloud');
+              const isSelected = selectedHashes.has(book.hash);
               return (
                 <article key={book.hash} className='group min-w-0'>
                   <button
                     type='button'
-                    className='bg-base-200 relative block aspect-[28/41] w-full overflow-hidden rounded shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-primary'
-                    onClick={() => void handleOpen(book)}
-                    aria-label={_('Open {{title}}', { title: book.title })}
+                    className={clsx(
+                      'bg-base-200 relative block aspect-[28/41] w-full overflow-hidden rounded shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                      selectionMode && isSelected && 'ring-2 ring-base-content ring-offset-2',
+                    )}
+                    onClick={() =>
+                      selectionMode ? toggleBookSelection(book.hash) : void handleOpen(book)
+                    }
+                    aria-label={
+                      selectionMode
+                        ? _('Select {{title}}', { title: book.title })
+                        : _('Open {{title}}', { title: book.title })
+                    }
+                    aria-pressed={selectionMode ? isSelected : undefined}
                     disabled={busy}
                   >
                     <BookCover book={book} coverFit='crop' />
-                    {effectiveStatus === 'finished' && (
+                    {selectionMode ? (
                       <span
-                        className='bg-base-100/90 text-success eink-bordered absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-full shadow-sm'
-                        title={_('Finished')}
-                        aria-label={_('Finished')}
+                        aria-hidden='true'
+                        className={clsx(
+                          'eink-bordered absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-full shadow-sm transition-colors duration-150',
+                          isSelected
+                            ? 'bg-base-content text-base-100'
+                            : 'bg-base-100/90 text-transparent',
+                        )}
                       >
                         <Check className='h-3.5 w-3.5' strokeWidth={2.5} />
                       </span>
+                    ) : (
+                      effectiveStatus === 'finished' && (
+                        <span
+                          className='bg-base-100/90 text-success eink-bordered absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-full shadow-sm'
+                          title={_('Finished')}
+                          aria-label={_('Finished')}
+                        >
+                          <Check className='h-3.5 w-3.5' strokeWidth={2.5} />
+                        </span>
+                      )
                     )}
                     {isPrivate && (
                       <span
@@ -1030,6 +1350,39 @@ const LibraryPage = () => {
               );
             })}
           </section>
+        )}
+        {selectionMode && !opdsLogin && (
+          <BatchActionBar
+            selectedCount={selectedBooks.length}
+            totalVisibleCount={visibleBooks.length}
+            allVisibleSelected={
+              visibleBooks.length > 0 && visibleBooks.every((b) => selectedHashes.has(b.hash))
+            }
+            busy={batchBusy}
+            isLoggedIn={Boolean(user)}
+            canTogglePrivacy={Boolean(hasPin && isUnlocked && vaultKey)}
+            hasUploadable={selectedBooks.some((b) => !b.uploadedAt && b.downloadedAt)}
+            hasDownloadable={selectedBooks.some((b) => b.uploadedAt && !b.downloadedAt)}
+            hasHiddenSelected={selectedBooks.some((b) => hiddenBookHashes.includes(b.hash))}
+            hasPublicSelected={selectedBooks.some((b) => !hiddenBookHashes.includes(b.hash))}
+            groups={libraryGroups}
+            onToggleSelectAll={() => {
+              const allSelected =
+                visibleBooks.length > 0 && visibleBooks.every((b) => selectedHashes.has(b.hash));
+              setSelectedHashes(
+                allSelected ? new Set() : new Set(visibleBooks.map((book) => book.hash)),
+              );
+            }}
+            onExit={exitSelectionMode}
+            onApplyStatus={handleBatchStatus}
+            onApplyShelf={handleBatchShelf}
+            onAddTags={handleBatchAddTags}
+            onUploadSelected={handleBatchUpload}
+            onDownloadSelected={handleBatchDownload}
+            onHideSelected={() => handleBatchPrivacy(true)}
+            onUnhideSelected={() => handleBatchPrivacy(false)}
+            onDeleteSelected={handleBatchDelete}
+          />
         )}
       </div>
       {isSettingsDialogOpen && <SettingsDialog bookKey='' initialPanel='General' />}

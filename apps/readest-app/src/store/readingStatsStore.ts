@@ -9,6 +9,7 @@ import {
 import {
   clearAllLocalReadingStats,
   clearPendingEncryptedStats,
+  DEFAULT_DAILY_GOAL_MINUTES,
   drainPendingEncryptedStats,
   encryptReadingStatBucket,
   formatLocalDateKey,
@@ -17,6 +18,8 @@ import {
   loadVaultLocalBuckets,
   makeReadingStatBucketId,
   mergeReadingStatBuckets,
+  normalizeDailyGoalMinutes,
+  readStatsDeviceId,
   savePublicLocalBuckets,
   saveVaultLocalBuckets,
   stashPendingEncryptedStats,
@@ -32,6 +35,7 @@ import type {
 
 const LAST_SYNCED_KEY = 'readest-reading-stats-last-synced-v1';
 const DIRTY_IDS_KEY = 'readest-reading-stats-dirty-v1';
+const DAILY_GOAL_KEY = 'readest-reading-goal-minutes-v1';
 
 export interface RecordReadingDeltaInput {
   bookHash: string;
@@ -50,10 +54,12 @@ interface ReadingStatsState {
   buckets: Record<string, ReadingStatBucket>;
   dirtyIds: string[];
   lastSyncedAt: number;
+  dailyGoalMinutes: number;
   cloudUsage: ReadingStatsUsage | null;
   syncing: boolean;
   lastSyncError: string | null;
   hydrate: () => Promise<void>;
+  setDailyGoalMinutes: (minutes: number) => void;
   recordReadingDelta: (input: RecordReadingDeltaInput) => Promise<void>;
   syncWithCloud: (forceFullPull?: boolean) => Promise<void>;
   refreshCloudUsage: () => Promise<void>;
@@ -82,6 +88,15 @@ const readStoredDirtyIds = (): string[] => {
   }
 };
 
+const readStoredGoalMinutes = (): number => {
+  if (typeof localStorage === 'undefined') return DEFAULT_DAILY_GOAL_MINUTES;
+  const raw = localStorage.getItem(DAILY_GOAL_KEY);
+  if (raw === null) return DEFAULT_DAILY_GOAL_MINUTES;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_DAILY_GOAL_MINUTES;
+  return normalizeDailyGoalMinutes(parsed);
+};
+
 const persistMeta = (lastSyncedAt: number, dirtyIds: string[]) => {
   if (typeof localStorage === 'undefined') return;
   localStorage.setItem(LAST_SYNCED_KEY, String(lastSyncedAt));
@@ -103,12 +118,13 @@ export const useReadingStatsStore = create<ReadingStatsState>((set, get) => ({
   buckets: {},
   dirtyIds: [],
   lastSyncedAt: 0,
+  dailyGoalMinutes: DEFAULT_DAILY_GOAL_MINUTES,
   cloudUsage: null,
   syncing: false,
   lastSyncError: null,
 
   hydrate: async () => {
-    const deviceId = getOrCreateStatsDeviceId();
+    const deviceId = readStatsDeviceId();
     const publicBuckets = loadPublicLocalBuckets();
     const vaultKey = getUnlockedVaultKey();
     const vaultBuckets = vaultKey ? await loadVaultLocalBuckets(vaultKey) : [];
@@ -122,7 +138,16 @@ export const useReadingStatsStore = create<ReadingStatsState>((set, get) => ({
       buckets: merged,
       dirtyIds: readStoredDirtyIds(),
       lastSyncedAt: readStoredNumber(LAST_SYNCED_KEY),
+      dailyGoalMinutes: readStoredGoalMinutes(),
     });
+  },
+
+  setDailyGoalMinutes: (minutes: number) => {
+    const normalized = normalizeDailyGoalMinutes(minutes);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DAILY_GOAL_KEY, String(normalized));
+    }
+    set({ dailyGoalMinutes: normalized });
   },
 
   recordReadingDelta: async (input) => {

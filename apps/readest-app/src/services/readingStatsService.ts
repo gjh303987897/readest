@@ -48,13 +48,27 @@ export const makeReadingStatBucketId = (
   dateKey: string,
 ): string => `${deviceId}:${bookHash.toLowerCase()}:${dateKey}`;
 
+export const readStatsDeviceId = (): string => {
+  if (typeof localStorage === 'undefined') return '';
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    return existing && /^[0-9a-f]{16}$/.test(existing) ? existing : '';
+  } catch {
+    return '';
+  }
+};
+
 export const getOrCreateStatsDeviceId = (): string => {
   if (typeof localStorage === 'undefined') return '0000000000000000';
-  const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
-  if (existing && /^[0-9a-f]{16}$/.test(existing)) return existing;
+  const existing = readStatsDeviceId();
+  if (existing) return existing;
   const bytes = crypto.getRandomValues(new Uint8Array(8));
   const generated = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+  try {
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+  } catch {
+    // Ignore storage quota errors; keep ephemeral ID in memory.
+  }
   return generated;
 };
 
@@ -313,6 +327,84 @@ export const exportReadingStatsAsCsv = (
       ].join(',');
     });
   return `\uFEFF${[header, ...rows].join('\r\n')}\r\n`;
+};
+
+export const DEFAULT_DAILY_GOAL_MINUTES = 30;
+export const MAX_DAILY_GOAL_MINUTES = 480;
+
+export interface DailyGoalProgress {
+  goalMinutes: number;
+  goalSeconds: number;
+  todaySeconds: number;
+  percent: number;
+  reached: boolean;
+  goalStreak: number;
+  daysMetInRange: number;
+}
+
+export const normalizeDailyGoalMinutes = (value: number): number => {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_DAILY_GOAL_MINUTES, Math.max(5, Math.round(value)));
+};
+
+export const computeDailyGoalProgress = (
+  allBuckets: ReadingStatBucket[],
+  goalMinutes: number,
+  dailySeriesDates: string[],
+  todayDate = new Date(),
+): DailyGoalProgress => {
+  const normalizedGoal = normalizeDailyGoalMinutes(goalMinutes);
+  const goalSeconds = normalizedGoal * 60;
+  const todayKey = formatLocalDateKey(todayDate);
+
+  const dailyTotals = new Map<string, number>();
+  for (const b of allBuckets) {
+    if (b.deletedAt || b.durationSeconds <= 0) continue;
+    dailyTotals.set(b.date, (dailyTotals.get(b.date) ?? 0) + b.durationSeconds);
+  }
+
+  const todaySeconds = dailyTotals.get(todayKey) ?? 0;
+  if (goalSeconds <= 0) {
+    return {
+      goalMinutes: 0,
+      goalSeconds: 0,
+      todaySeconds,
+      percent: 0,
+      reached: false,
+      goalStreak: 0,
+      daysMetInRange: 0,
+    };
+  }
+
+  const percent = Math.min(100, Math.round((todaySeconds / goalSeconds) * 100));
+  const reached = todaySeconds >= goalSeconds;
+
+  const metDates = new Set<string>();
+  for (const [dateKey, secs] of dailyTotals.entries()) {
+    if (secs >= goalSeconds) metDates.add(dateKey);
+  }
+
+  let goalStreak = 0;
+  let cursor = metDates.has(todayKey) ? todayKey : shiftLocalDateKey(todayKey, -1);
+  while (metDates.has(cursor)) {
+    goalStreak += 1;
+    cursor = shiftLocalDateKey(cursor, -1);
+  }
+
+  let daysMetInRange = 0;
+  for (const dateKey of dailySeriesDates) {
+    if (metDates.has(dateKey)) daysMetInRange += 1;
+  }
+
+  return {
+    goalMinutes: normalizedGoal,
+    goalSeconds,
+    todaySeconds,
+    percent,
+    reached,
+    goalStreak,
+    daysMetInRange,
+  };
 };
 
 export const encryptReadingStatBucket = async (
