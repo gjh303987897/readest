@@ -26,8 +26,12 @@ describe('privacyService', () => {
     await expect(verifyPrivacyPin('12345678', credential)).resolves.toBe(true);
     await expect(verifyPrivacyPin('87654321', credential)).resolves.toBe(false);
     await expect(createPrivacyCredential('1234567')).rejects.toThrow(
-      'PIN must contain 8 to 12 digits',
+      'PIN must be at least 8 characters',
     );
+
+    const mixedCredential = await createPrivacyCredential('MyPin@2026!');
+    await expect(verifyPrivacyPin('MyPin@2026!', mixedCredential)).resolves.toBe(true);
+    await expect(verifyPrivacyPin('MyPin@2026', mixedCredential)).resolves.toBe(false);
   });
 
   it('rejects corrupted credentials without throwing', async () => {

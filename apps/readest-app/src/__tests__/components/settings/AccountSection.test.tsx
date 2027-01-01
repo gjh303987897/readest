@@ -62,6 +62,8 @@ vi.mock('@/services/backendEndpoint', async (importOriginal) => {
 
 import AccountSection, { formatStorageBytes } from '@/components/settings/AccountSection';
 import { BACKEND_CONNECTION_STORAGE_KEY } from '@/services/backendEndpoint';
+import { generateVaultKey } from '@/services/vaultCrypto';
+import { useSyncKeyStore } from '@/store/syncKeyStore';
 
 const makeJwt = (claims: Record<string, unknown>) =>
   `${btoa(JSON.stringify({ alg: 'HS256' }))}.${btoa(JSON.stringify(claims))}.sig`;
@@ -78,6 +80,7 @@ beforeEach(() => {
   h.applyBackendConnection.mockReset();
   h.updateUser.mockReset().mockResolvedValue({ error: null });
   h.openExternalUrl.mockReset();
+  useSyncKeyStore.setState(useSyncKeyStore.getInitialState());
 });
 
 afterEach(cleanup);
@@ -155,5 +158,39 @@ describe('AccountSection', () => {
     const consoleButton = screen.getByRole('button', { name: /Admin Console/i });
     fireEvent.click(consoleButton);
     expect(h.openExternalUrl).toHaveBeenCalledWith('http://127.0.0.1:8080/admin/');
+  });
+
+  it('displays Cloud Encryption status, server-enforced badge, recovery key reveal, and unified PIN form', () => {
+    localStorage.setItem(
+      BACKEND_CONNECTION_STORAGE_KEY,
+      JSON.stringify({
+        endpoint: 'http://127.0.0.1:8080',
+        supabaseUrl: 'http://127.0.0.1:8080',
+        supabaseAnonKey: 'anon',
+        apiBaseUrl: 'http://127.0.0.1:8080',
+        requireEncryptedSync: true,
+      }),
+    );
+    h.user = { id: 'u-enc', email: 'enc@example.com' };
+    useSyncKeyStore.setState({
+      userId: 'u-enc',
+      status: 'unlocked',
+      syncKey: generateVaultKey(),
+      masterKey: generateVaultKey(),
+    });
+
+    render(<AccountSection />);
+
+    expect(screen.getByText('Cloud Encryption')).toBeTruthy();
+    expect(screen.getByText('End-to-end cloud encryption active')).toBeTruthy();
+    expect(screen.getByText('Server enforced')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+    expect(screen.getByRole('button', { name: 'Hide' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Change Security PIN/i }));
+    expect(screen.getByLabelText('Current PIN')).toBeTruthy();
+    expect(screen.getByLabelText('New PIN')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Encrypt Now' })).toBeTruthy();
   });
 });

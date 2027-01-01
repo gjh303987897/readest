@@ -4,8 +4,13 @@ import { getAccessToken } from '@/utils/access';
 import { fetchWithTimeout, getResponseError } from '@/utils/fetch';
 import { getStoredBackendConnection } from '@/services/backendEndpoint';
 import { getRuntimeConfig } from '@/services/runtimeConfig';
-import { getActiveVaultContext, isBookHiddenInPrivacy } from '@/services/vaultLocal';
-import { decryptSyncResult, prepareSyncPayloadForPush } from '@/services/vaultSync';
+import { isBookHiddenInPrivacy } from '@/services/vaultLocal';
+import {
+  decryptSyncResult,
+  isSyncKeyPendingUnlock,
+  prepareSyncPayloadForPush,
+  resolveCloudKeyForBook,
+} from '@/services/vaultSync';
 
 const getSyncEndpoint = () => getAPIBaseUrl() + '/sync';
 
@@ -46,13 +51,14 @@ export class SyncClient {
 
     let queryBook = book ?? '';
     let queryMetaHash = metaHash ?? '';
-    if (book && isBookHiddenInPrivacy(book)) {
-      const vault = await getActiveVaultContext(book);
-      if (!vault) {
+    if (book) {
+      const resolvedKey = await resolveCloudKeyForBook(book);
+      if (resolvedKey) {
+        queryBook = resolvedKey.cloudId;
+        queryMetaHash = '';
+      } else if (isBookHiddenInPrivacy(book) || isSyncKeyPendingUnlock()) {
         return { books: [], configs: [], notes: [] };
       }
-      queryBook = vault.cloudId;
-      queryMetaHash = '';
     }
 
     const limitParam = limit && limit > 0 ? `&limit=${encodeURIComponent(limit)}` : '';

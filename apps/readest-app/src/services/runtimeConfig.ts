@@ -6,6 +6,7 @@ export interface ReadestRuntimeConfig {
   storageFixedQuota?: number;
   signupEnabled?: boolean;
   emailChangeRequiresConfirmation?: boolean;
+  requireEncryptedSync?: boolean;
   syncMaxRecords?: number;
   syncMaxBodyBytes?: number;
 }

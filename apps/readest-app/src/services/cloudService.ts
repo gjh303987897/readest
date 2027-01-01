@@ -17,6 +17,7 @@ import { ClosableFile } from '@/utils/file';
 import { ProgressHandler } from '@/utils/transfer';
 import { CLOUD_BOOKS_SUBDIR } from './constants';
 import { isBookFileContentSource, resolveBookContentSource } from './bookContent';
+import { decryptVaultBytes, encryptVaultBytes } from './vaultCrypto';
 import {
   getActiveVaultContext,
   getVaultBookDir,
@@ -27,6 +28,14 @@ import {
   writeEncryptedBookBytes,
   writeEncryptedCoverBytes,
 } from './vaultLocal';
+import {
+  isServerRequiringEncryptedSync,
+  isSyncKeyPendingUnlock,
+  resolveCloudKeyForBook,
+} from './vaultSync';
+
+const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer =>
+  bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 
 export async function deleteBook(
   fs: FileSystem,
@@ -96,10 +105,18 @@ export async function deleteBook(
     }
   }
   if ((deleteAction === 'cloud' || deleteAction === 'both') && book.uploadedAt) {
-    const fps = vault
-      ? [getVaultBookFilename(vault.cloudId), getVaultCoverFilename(vault.cloudId)]
+    const cloudKey = vault
+      ? { key: vault.vaultKey, cloudId: vault.cloudId, scope: 'vault' as const }
+      : await resolveCloudKeyForBook(book.hash);
+    const fps = cloudKey
+      ? [getVaultBookFilename(cloudKey.cloudId), getVaultCoverFilename(cloudKey.cloudId)]
       : [getRemoteBookFilename(book), getCoverFilename(book)];
+    if (cloudKey && cloudKey.scope === 'sync') {
+      // Also clean up any legacy plaintext cloud copies best-effort.
+      fps.push(getRemoteBookFilename(book), getCoverFilename(book));
+    }
     for (const fp of fps) {
+      if (!fp) continue;
       const cfp = `${CLOUD_BOOKS_SUBDIR}/${fp}`;
       try {
         await deleteCloudFile(cfp, signal);
@@ -221,6 +238,96 @@ export async function uploadBook(
     return;
   }
 
+  if (isSyncKeyPendingUnlock()) {
+    throw new Error('Unlock cloud encryption before uploading books');
+  }
+
+  const syncCloudKey = await resolveCloudKeyForBook(book.hash);
+  if (syncCloudKey && syncCloudKey.scope === 'sync') {
+    let bookSource = await resolveBookContentSource(fs, book);
+    if (bookSource.kind === 'url') {
+      const fileobj = await fs.openFile(bookSource.path, bookSource.base);
+      await fs.writeFile(getLocalBookFilename(book), 'Books', await fileobj.arrayBuffer());
+      const f = fileobj as ClosableFile;
+      if (f && f.close) await f.close();
+      bookSource = { kind: 'managed', path: getLocalBookFilename(book), base: 'Books' };
+    }
+    if (!isBookFileContentSource(bookSource)) {
+      throw new Error('Book file not uploaded');
+    }
+
+    const coverExist = await fs.exists(getCoverFilename(book), 'Books');
+    const handleProgress = createProgressHandler(coverExist ? 2 : 1, completedFiles, onProgress);
+    const tempCoverPath = `sync-upload-${syncCloudKey.cloudId}-cover.enc`;
+    const tempBookPath = `sync-upload-${syncCloudKey.cloudId}-book.enc`;
+
+    try {
+      if (coverExist) {
+        const coverBuf = (await fs.readFile(
+          getCoverFilename(book),
+          'Books',
+          'binary',
+        )) as ArrayBuffer;
+        const encryptedCover = await encryptVaultBytes(
+          syncCloudKey.key,
+          syncCloudKey.cloudId,
+          'cover',
+          new Uint8Array(coverBuf),
+        );
+        await fs.writeFile(tempCoverPath, 'Temp', toArrayBuffer(encryptedCover));
+        await uploadFileToCloud(
+          fs,
+          resolveFilePath,
+          tempCoverPath,
+          `${CLOUD_BOOKS_SUBDIR}/${getVaultCoverFilename(syncCloudKey.cloudId)}`,
+          'Temp',
+          handleProgress,
+          syncCloudKey.cloudId,
+          signal,
+        );
+        completedFiles.count++;
+      }
+
+      const plainFile = await fs.openFile(bookSource.path, bookSource.base);
+      let plainBytes: Uint8Array;
+      try {
+        plainBytes = new Uint8Array(await plainFile.arrayBuffer());
+      } finally {
+        const closable = plainFile as ClosableFile;
+        if (closable?.close) await closable.close();
+      }
+      const encryptedBook = await encryptVaultBytes(
+        syncCloudKey.key,
+        syncCloudKey.cloudId,
+        'book',
+        plainBytes,
+      );
+      await fs.writeFile(tempBookPath, 'Temp', toArrayBuffer(encryptedBook));
+      await uploadFileToCloud(
+        fs,
+        resolveFilePath,
+        tempBookPath,
+        `${CLOUD_BOOKS_SUBDIR}/${getVaultBookFilename(syncCloudKey.cloudId)}`,
+        'Temp',
+        handleProgress,
+        syncCloudKey.cloudId,
+        signal,
+      );
+      completedFiles.count++;
+    } finally {
+      await fs.removeFile(tempCoverPath, 'Temp').catch(() => {});
+      await fs.removeFile(tempBookPath, 'Temp').catch(() => {});
+    }
+
+    signal?.throwIfAborted();
+    book.deletedAt = null;
+    book.updatedAt = Date.now();
+    book.uploadedAt = Date.now();
+    book.downloadedAt = Date.now();
+    book.coverDownloadedAt = Date.now();
+    return;
+  }
+
   const coverExist = await fs.exists(getCoverFilename(book), 'Books');
 
   let bookSource = await resolveBookContentSource(fs, book);
@@ -299,9 +406,16 @@ export async function downloadBookCovers(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
+  type CoverEntry = {
+    book: Book;
+    dir: string;
+    lfp: string;
+    cfp: string;
+    decrypt?: { key: string; cloudId: string; targetLfp: string };
+  };
   const entries = (
     await Promise.all(
-      books.map(async (book) => {
+      books.map(async (book): Promise<CoverEntry | null> => {
         if (isBookHiddenInPrivacy(book.hash)) {
           const vault = await getActiveVaultContext(book.hash);
           if (!vault) return null;
@@ -313,6 +427,22 @@ export async function downloadBookCovers(
             cfp: `${CLOUD_BOOKS_SUBDIR}/${lfp}`,
           };
         }
+        const syncCloudKey = await resolveCloudKeyForBook(book.hash);
+        if (syncCloudKey && syncCloudKey.scope === 'sync') {
+          const encTmpLfp = `${getDir(book)}/.cover.enc.tmp`;
+          return {
+            book,
+            dir: getDir(book),
+            lfp: encTmpLfp,
+            cfp: `${CLOUD_BOOKS_SUBDIR}/${getVaultCoverFilename(syncCloudKey.cloudId)}`,
+            decrypt: {
+              key: syncCloudKey.key,
+              cloudId: syncCloudKey.cloudId,
+              targetLfp: getCoverFilename(book),
+            },
+          };
+        }
+        if (isSyncKeyPendingUnlock()) return null;
         const lfp = getCoverFilename(book);
         return {
           book,
@@ -322,11 +452,11 @@ export async function downloadBookCovers(
         };
       }),
     )
-  ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  ).filter((entry): entry is CoverEntry => entry !== null);
 
   if (entries.length === 0) return;
 
-  const booksLfps = new Map(entries.map((entry) => [entry.lfp, entry.book]));
+  const entriesByLfp = new Map(entries.map((entry) => [entry.lfp, entry]));
   const filePaths = entries.map((entry) => ({ lfp: entry.lfp, cfp: entry.cfp }));
   const downloadUrls = await batchGetDownloadUrls(filePaths, signal);
   signal?.throwIfAborted();
@@ -338,16 +468,38 @@ export async function downloadBookCovers(
       }
     }),
   );
+
+  const legacyFallbackBooks: Book[] = [];
   await Promise.all(
     downloadUrls.map(async (file) => {
+      const entry = entriesByLfp.get(file.lfp);
+      if (!entry) return;
       try {
+        if (!file.downloadUrl) {
+          if (entry.decrypt && !isServerRequiringEncryptedSync()) {
+            legacyFallbackBooks.push(entry.book);
+          }
+          return;
+        }
         const dst = `${localBooksDir}/${file.lfp}`;
-        if (!file.downloadUrl) return;
         await downloadFile({ appService, dst, cfp: file.cfp, url: file.downloadUrl, signal });
         signal?.throwIfAborted();
-        const book = booksLfps.get(file.lfp);
-        if (book && !book.coverDownloadedAt) {
-          book.coverDownloadedAt = Date.now();
+        if (entry.decrypt) {
+          try {
+            const cipherBuf = (await fs.readFile(file.lfp, 'Books', 'binary')) as ArrayBuffer;
+            const plainBytes = await decryptVaultBytes(
+              entry.decrypt.key,
+              entry.decrypt.cloudId,
+              'cover',
+              new Uint8Array(cipherBuf),
+            );
+            await fs.writeFile(entry.decrypt.targetLfp, 'Books', toArrayBuffer(plainBytes));
+          } finally {
+            await fs.removeFile(file.lfp, 'Books').catch(() => {});
+          }
+        }
+        if (!entry.book.coverDownloadedAt) {
+          entry.book.coverDownloadedAt = Date.now();
         }
       } catch (error) {
         if (signal?.aborted) throw error;
@@ -355,6 +507,28 @@ export async function downloadBookCovers(
       }
     }),
   );
+
+  if (legacyFallbackBooks.length > 0) {
+    const legacyPaths = legacyFallbackBooks.map((book) => ({
+      lfp: getCoverFilename(book),
+      cfp: `${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`,
+    }));
+    const legacyByLfp = new Map(legacyFallbackBooks.map((book) => [getCoverFilename(book), book]));
+    const legacyUrls = await batchGetDownloadUrls(legacyPaths, signal);
+    await Promise.all(
+      legacyUrls.map(async (file) => {
+        if (!file.downloadUrl) return;
+        try {
+          const dst = `${localBooksDir}/${file.lfp}`;
+          await downloadFile({ appService, dst, cfp: file.cfp, url: file.downloadUrl, signal });
+          const book = legacyByLfp.get(file.lfp);
+          if (book && !book.coverDownloadedAt) book.coverDownloadedAt = Date.now();
+        } catch (error) {
+          if (signal?.aborted) throw error;
+        }
+      }),
+    );
+  }
 }
 
 export async function downloadBook(
@@ -378,14 +552,14 @@ export async function downloadBook(
   if (isHidden && !vault) {
     throw new Error('Unlock Privacy Mode to download hidden books');
   }
+  const syncCloudKey = !isHidden ? await resolveCloudKeyForBook(book.hash) : null;
+  if (!isHidden && !syncCloudKey && isSyncKeyPendingUnlock()) {
+    throw new Error('Unlock cloud encryption to download books');
+  }
 
   const targetDir = vault ? getVaultBookDir(vault.cloudId) : getDir(book);
   const coverLfp = vault ? getVaultCoverFilename(vault.cloudId) : getCoverFilename(book);
-  const coverCfp = `${CLOUD_BOOKS_SUBDIR}/${coverLfp}`;
   const bookLfp = vault ? getVaultBookFilename(vault.cloudId) : getLocalBookFilename(book);
-  const bookCfp = vault
-    ? `${CLOUD_BOOKS_SUBDIR}/${getVaultBookFilename(vault.cloudId)}`
-    : `${CLOUD_BOOKS_SUBDIR}/${getRemoteBookFilename(book)}`;
 
   const needDownCover = !(await fs.exists(coverLfp, 'Books')) || redownload;
   const needDownBook = (!onlyCover && !(await fs.exists(bookLfp, 'Books'))) || redownload;
@@ -404,15 +578,69 @@ export async function downloadBook(
 
   try {
     if (needDownCover) {
-      await downloadCloudFile(
-        appService,
-        localBooksDir,
-        coverLfp,
-        coverCfp,
-        handleProgress,
-        signal,
-      );
-      bookCoverDownloaded = true;
+      if (vault) {
+        const coverCfp = `${CLOUD_BOOKS_SUBDIR}/${coverLfp}`;
+        await downloadCloudFile(
+          appService,
+          localBooksDir,
+          coverLfp,
+          coverCfp,
+          handleProgress,
+          signal,
+        );
+        bookCoverDownloaded = true;
+      } else if (syncCloudKey && syncCloudKey.scope === 'sync') {
+        const tmpCover = `${targetDir}/.cover.enc.tmp`;
+        const encCfp = `${CLOUD_BOOKS_SUBDIR}/${getVaultCoverFilename(syncCloudKey.cloudId)}`;
+        try {
+          await downloadCloudFile(
+            appService,
+            localBooksDir,
+            tmpCover,
+            encCfp,
+            handleProgress,
+            signal,
+          );
+          const cipherBuf = (await fs.readFile(tmpCover, 'Books', 'binary')) as ArrayBuffer;
+          const plainCover = await decryptVaultBytes(
+            syncCloudKey.key,
+            syncCloudKey.cloudId,
+            'cover',
+            new Uint8Array(cipherBuf),
+          );
+          await fs.writeFile(coverLfp, 'Books', toArrayBuffer(plainCover));
+          bookCoverDownloaded = true;
+        } catch (encError) {
+          if (signal?.aborted) throw encError;
+          if (!isServerRequiringEncryptedSync()) {
+            const legacyCfp = `${CLOUD_BOOKS_SUBDIR}/${coverLfp}`;
+            await downloadCloudFile(
+              appService,
+              localBooksDir,
+              coverLfp,
+              legacyCfp,
+              handleProgress,
+              signal,
+            );
+            bookCoverDownloaded = true;
+          } else {
+            throw encError;
+          }
+        } finally {
+          await fs.removeFile(tmpCover, 'Books').catch(() => {});
+        }
+      } else {
+        const coverCfp = `${CLOUD_BOOKS_SUBDIR}/${coverLfp}`;
+        await downloadCloudFile(
+          appService,
+          localBooksDir,
+          coverLfp,
+          coverCfp,
+          handleProgress,
+          signal,
+        );
+        bookCoverDownloaded = true;
+      }
     }
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -425,9 +653,51 @@ export async function downloadBook(
   }
 
   if (needDownBook) {
-    await downloadCloudFile(appService, localBooksDir, bookLfp, bookCfp, handleProgress, signal);
-    const localFullpath = `${localBooksDir}/${bookLfp}`;
-    bookDownloaded = await fs.exists(localFullpath, 'None');
+    if (vault) {
+      const bookCfp = `${CLOUD_BOOKS_SUBDIR}/${getVaultBookFilename(vault.cloudId)}`;
+      await downloadCloudFile(appService, localBooksDir, bookLfp, bookCfp, handleProgress, signal);
+      const localFullpath = `${localBooksDir}/${bookLfp}`;
+      bookDownloaded = await fs.exists(localFullpath, 'None');
+    } else if (syncCloudKey && syncCloudKey.scope === 'sync') {
+      const tmpBook = `${targetDir}/.book.enc.tmp`;
+      const encCfp = `${CLOUD_BOOKS_SUBDIR}/${getVaultBookFilename(syncCloudKey.cloudId)}`;
+      try {
+        await downloadCloudFile(appService, localBooksDir, tmpBook, encCfp, handleProgress, signal);
+        const cipherBuf = (await fs.readFile(tmpBook, 'Books', 'binary')) as ArrayBuffer;
+        const plainBook = await decryptVaultBytes(
+          syncCloudKey.key,
+          syncCloudKey.cloudId,
+          'book',
+          new Uint8Array(cipherBuf),
+        );
+        await fs.writeFile(bookLfp, 'Books', toArrayBuffer(plainBook));
+        bookDownloaded = await fs.exists(bookLfp, 'Books');
+      } catch (encError) {
+        if (signal?.aborted) throw encError;
+        if (!isServerRequiringEncryptedSync()) {
+          const legacyCfp = `${CLOUD_BOOKS_SUBDIR}/${getRemoteBookFilename(book)}`;
+          await downloadCloudFile(
+            appService,
+            localBooksDir,
+            bookLfp,
+            legacyCfp,
+            handleProgress,
+            signal,
+          );
+          const localFullpath = `${localBooksDir}/${bookLfp}`;
+          bookDownloaded = await fs.exists(localFullpath, 'None');
+        } else {
+          throw encError;
+        }
+      } finally {
+        await fs.removeFile(tmpBook, 'Books').catch(() => {});
+      }
+    } else {
+      const bookCfp = `${CLOUD_BOOKS_SUBDIR}/${getRemoteBookFilename(book)}`;
+      await downloadCloudFile(appService, localBooksDir, bookLfp, bookCfp, handleProgress, signal);
+      const localFullpath = `${localBooksDir}/${bookLfp}`;
+      bookDownloaded = await fs.exists(localFullpath, 'None');
+    }
     completedFiles.count++;
   }
   signal?.throwIfAborted();

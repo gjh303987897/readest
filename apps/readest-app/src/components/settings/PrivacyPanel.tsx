@@ -14,9 +14,18 @@ import {
 } from 'lucide-react';
 
 import { useTranslation } from '@/hooks/useTranslation';
-import { isValidPrivacyPin, MIN_PRIVACY_PIN_LENGTH } from '@/services/privacyService';
-import { formatRecoveryKey, parseRecoveryKey } from '@/services/vaultCrypto';
+import {
+  isValidPrivacyPin,
+  MAX_PRIVACY_PIN_LENGTH,
+  MIN_PRIVACY_PIN_LENGTH,
+} from '@/services/privacyService';
+import {
+  formatMasterRecoveryKey,
+  formatRecoveryKey,
+  parseAnyRecoveryKey,
+} from '@/services/vaultCrypto';
 import { usePrivacyStore } from '@/store/privacyStore';
+import { useSyncKeyStore } from '@/store/syncKeyStore';
 import type { SettingsPanelPanelProp } from './SettingsDialog';
 import { BoxedList, SettingsInput, SettingsRow, Tips } from './primitives';
 
@@ -61,19 +70,17 @@ const PinInput = ({
             ref={inputRef}
             id={id}
             type={visible ? 'text' : 'password'}
-            inputMode='numeric'
-            pattern='[0-9]*'
             autoComplete='off'
             spellCheck={false}
-            maxLength={12}
+            maxLength={MAX_PRIVACY_PIN_LENGTH}
             value={value}
             disabled={disabled}
             aria-label={label}
             aria-invalid={!!error}
             aria-describedby={error ? `${id}-error` : undefined}
-            placeholder={_('8-12 digits')}
-            className='!min-w-0 !max-w-none flex-1 !pe-2 font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal hover:!bg-transparent focus:!bg-transparent'
-            onChange={(event) => onChange(event.target.value.replace(/\D/g, '').slice(0, 12))}
+            placeholder={_('At least 8 characters')}
+            className='!min-w-0 !max-w-none flex-1 !pe-2 hover:!bg-transparent focus:!bg-transparent'
+            onChange={(event) => onChange(event.target.value.slice(0, MAX_PRIVACY_PIN_LENGTH))}
             onKeyDownCapture={(event) => {
               if (event.key === 'Enter' && !disabled) {
                 event.preventDefault();
@@ -125,6 +132,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
     hiddenBookHashes,
     biometricEnabled,
     vaultKey,
+    masterKey,
     setPin,
     changePin,
     resetPinWithRecoveryKey,
@@ -152,13 +160,14 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
   const confirmPinRef = useRef<HTMLInputElement>(null);
 
   const formattedRecoveryKey = useMemo(() => {
-    if (!vaultKey) return '';
     try {
-      return formatRecoveryKey(vaultKey);
+      if (masterKey) return formatMasterRecoveryKey(masterKey);
+      if (vaultKey) return formatRecoveryKey(vaultKey);
+      return '';
     } catch {
       return '';
     }
-  }, [vaultKey]);
+  }, [masterKey, vaultKey]);
 
   const showPinError = (field: PinField, message: string) => {
     setStatus('');
@@ -195,11 +204,11 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
   const savePin = async () => {
     if (busy) return;
     if (hasPin && !isValidPrivacyPin(currentPin)) {
-      showPinError('current', _('PIN must contain 8 to 12 digits'));
+      showPinError('current', _('PIN must be at least 8 characters'));
       return;
     }
     if (!isValidPrivacyPin(nextPin)) {
-      showPinError('next', _('PIN must contain 8 to 12 digits'));
+      showPinError('next', _('PIN must be at least 8 characters'));
       return;
     }
     if (nextPin !== confirmPin) {
@@ -209,8 +218,28 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
     setBusy(true);
     try {
       let accepted = true;
-      if (hasPin) accepted = await changePin(currentPin, nextPin);
-      else await setPin(nextPin);
+      const syncState = useSyncKeyStore.getState();
+      if (hasPin) {
+        accepted = await changePin(currentPin, nextPin);
+        if (
+          accepted &&
+          syncState.userId &&
+          (syncState.remoteRecord?.envelope || syncState.syncKey)
+        ) {
+          await syncState.changePassphrase(currentPin, nextPin).catch(() => false);
+        }
+      } else {
+        await setPin(nextPin);
+        if (syncState.userId && syncState.status === 'needs_setup') {
+          const updatedPrivacy = usePrivacyStore.getState();
+          await syncState
+            .setupPassphrase(nextPin, {
+              masterKey: updatedPrivacy.masterKey,
+              vaultKey: updatedPrivacy.vaultKey,
+            })
+            .catch(() => {});
+        }
+      }
       if (accepted) {
         setStatus(_('Privacy PIN saved'));
         clearFields();
@@ -267,18 +296,22 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
   const handleRecoverWithKey = async () => {
     if (busy || typeof resetPinWithRecoveryKey !== 'function') return;
     setRecoveryError('');
-    if (!parseRecoveryKey(recoveryInput)) {
+    if (!parseAnyRecoveryKey(recoveryInput)) {
       setRecoveryError(_('Invalid recovery key'));
       return;
     }
     if (!isValidPrivacyPin(recoveryPin)) {
-      setRecoveryError(_('PIN must contain 8 to 12 digits'));
+      setRecoveryError(_('PIN must be at least 8 characters'));
       return;
     }
     setBusy(true);
     try {
       const ok = await resetPinWithRecoveryKey(recoveryInput, recoveryPin);
       if (ok) {
+        const syncState = useSyncKeyStore.getState();
+        if (syncState.userId) {
+          await syncState.recoverWithRecoveryKey(recoveryInput, recoveryPin).catch(() => false);
+        }
         setRecoveryOpen(false);
         setRecoveryInput('');
         setRecoveryPin('');
@@ -296,11 +329,17 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
   const unlockPrivacyMode = async () => {
     if (busy) return;
     if (!isValidPrivacyPin(currentPin)) {
-      showPinError('current', _('PIN must contain 8 to 12 digits'));
+      showPinError('current', _('PIN must be at least 8 characters'));
       return;
     }
     setBusy(true);
     const accepted = await unlock(currentPin);
+    if (accepted && useSyncKeyStore.getState().status === 'needs_unlock') {
+      await useSyncKeyStore
+        .getState()
+        .unlockWithPassphrase(currentPin)
+        .catch(() => false);
+    }
     setBusy(false);
     if (accepted) {
       setStatus(_('Privacy mode unlocked'));
@@ -339,7 +378,9 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
                 ? isUnlocked
                   ? _('{{count}} hidden book(s)', { count: hiddenBookHashes.length })
                   : _('Hidden books are not shown while privacy mode is locked')
-                : _('Use a numeric PIN with 8 to 12 digits')
+                : _(
+                    'Use at least 8 characters (letters, digits, or symbols). Shared with Cloud Encryption when signed in.',
+                  )
           }
         >
           {hasPin ? <ShieldCheck className='h-5 w-5' /> : <Lock className='h-5 w-5 opacity-60' />}
@@ -539,7 +580,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
                     value={recoveryInput}
                     autoComplete='off'
                     spellCheck={false}
-                    placeholder='XXXXXXXX-XXXXXXXX-...'
+                    placeholder='RMK1-XXXXXXXX-XXXXXXXX-...'
                     aria-label={_('Recovery Key')}
                     disabled={busy}
                     className='w-64 !max-w-[65%] !pe-2 font-mono text-xs'
@@ -552,16 +593,14 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
                 <SettingsRow label={_('Replacement PIN')} className='!px-0'>
                   <SettingsInput
                     type='password'
-                    inputMode='numeric'
-                    pattern='[0-9]*'
-                    maxLength={12}
+                    maxLength={MAX_PRIVACY_PIN_LENGTH}
                     value={recoveryPin}
-                    placeholder={_('8-12 digits')}
+                    placeholder={_('At least 8 characters')}
                     aria-label={_('Replacement PIN')}
                     disabled={busy}
-                    className='w-48 !max-w-[60%] !pe-2 font-mono tracking-widest'
+                    className='w-56 !max-w-[60%] !pe-2'
                     onChange={(event) => {
-                      setRecoveryPin(event.target.value.replace(/\D/g, '').slice(0, 12));
+                      setRecoveryPin(event.target.value.slice(0, MAX_PRIVACY_PIN_LENGTH));
                       setRecoveryError('');
                     }}
                   />

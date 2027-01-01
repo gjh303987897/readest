@@ -1,15 +1,24 @@
 import type { SyncData, SyncResult } from '@/libs/sync';
+import { getStoredBackendConnection } from '@/services/backendEndpoint';
 import { getAPIBaseUrl } from '@/services/environment';
+import { getRuntimeConfig } from '@/services/runtimeConfig';
 import { decryptVaultJson, deriveHiddenCloudId, encryptVaultJson } from '@/services/vaultCrypto';
 import { getUnlockedVaultKey, isBookHiddenInPrivacy } from '@/services/vaultLocal';
 import { usePrivacyStore } from '@/store/privacyStore';
+import { useSyncKeyStore } from '@/store/syncKeyStore';
 import type { Book, BookConfig, BookDataRecord, BookNote } from '@/types/book';
 import type { DBBook, DBBookConfig, DBBookNote } from '@/types/records';
 import { fetchWithAuth } from '@/utils/fetch';
 
 const PENDING_ENCRYPTED_BOOKS_KEY = 'readest-vault-pending-books-v1';
 
-type RawSyncBook = DBBook & { synced_at?: string };
+export type RawSyncBook = DBBook & { synced_at?: string };
+
+export interface ResolvedCloudKey {
+  key: string;
+  cloudId: string;
+  scope: 'vault' | 'sync';
+}
 
 export interface EncryptedSyncBookWire {
   bookHash: string;
@@ -113,6 +122,64 @@ const toIsoOrNull = (value: unknown): string | null => {
   return null;
 };
 
+export const isServerRequiringEncryptedSync = (): boolean =>
+  Boolean(
+    getStoredBackendConnection()?.requireEncryptedSync ?? getRuntimeConfig()?.requireEncryptedSync,
+  );
+
+export const getUnlockedSyncKey = (): string | null => {
+  const state = useSyncKeyStore.getState();
+  return state.status === 'unlocked' && state.syncKey ? state.syncKey : null;
+};
+
+/**
+ * True when an authenticated session is waiting for the user to set up or unlock
+ * their Cloud Encryption Passphrase (or server policy requires encryption and no
+ * syncKey is available yet). Plaintext pushes are blocked while this is true.
+ */
+export const isSyncKeyPendingUnlock = (): boolean => {
+  const state = useSyncKeyStore.getState();
+  if (
+    state.status === 'loading' ||
+    state.status === 'needs_setup' ||
+    state.status === 'needs_unlock' ||
+    state.status === 'error'
+  ) {
+    return true;
+  }
+  return isServerRequiringEncryptedSync() && !getUnlockedSyncKey();
+};
+
+export const resolveCloudKeyForBook = async (
+  localBookHash: string,
+): Promise<ResolvedCloudKey | null> => {
+  if (isBookHiddenInPrivacy(localBookHash)) {
+    const vaultKey = getUnlockedVaultKey();
+    if (!vaultKey) return null;
+    const privacy = usePrivacyStore.getState();
+    const cloudId =
+      (typeof privacy.getCloudId === 'function' ? await privacy.getCloudId(localBookHash) : null) ??
+      (await deriveHiddenCloudId(vaultKey, localBookHash));
+    return { key: vaultKey, cloudId, scope: 'vault' };
+  }
+  const syncKey = getUnlockedSyncKey();
+  if (!syncKey) return null;
+  const syncState = useSyncKeyStore.getState();
+  const cloudId =
+    (await syncState.getSyncCloudId(localBookHash)) ??
+    (await deriveHiddenCloudId(syncKey, localBookHash));
+  return { key: syncKey, cloudId, scope: 'sync' };
+};
+
+const getCandidateDecryptKeys = (): Array<{ key: string; scope: 'vault' | 'sync' }> => {
+  const keys: Array<{ key: string; scope: 'vault' | 'sync' }> = [];
+  const vaultKey = getUnlockedVaultKey();
+  if (vaultKey) keys.push({ key: vaultKey, scope: 'vault' });
+  const syncKey = getUnlockedSyncKey();
+  if (syncKey && syncKey !== vaultKey) keys.push({ key: syncKey, scope: 'sync' });
+  return keys;
+};
+
 export const stashPendingEncryptedBooks = (records: RawSyncBook[]): void => {
   if (typeof localStorage === 'undefined' || records.length === 0) return;
   try {
@@ -165,12 +232,12 @@ export const clearPendingEncryptedBooks = (): void => {
 
 export const encryptSyncBookRecord = async (
   book: Partial<Book & BookDataRecord>,
-  vaultKey: string,
+  key: string,
 ): Promise<EncryptedSyncBookWire> => {
   const raw = book as Record<string, unknown>;
   const localHash = book.hash || book.book_hash;
   if (!localHash) throw new Error('Missing book hash for encrypted sync');
-  const cloudId = await deriveHiddenCloudId(vaultKey, localHash);
+  const cloudId = await deriveHiddenCloudId(key, localHash);
   const inner: EncryptedBookInner = {
     hash: localHash,
     metaHash: book.metaHash,
@@ -193,7 +260,7 @@ export const encryptSyncBookRecord = async (
     deletedAt: book.deletedAt ?? toMillis(book.deleted_at) ?? null,
     uploadedAt: book.uploadedAt ?? toMillis(book.uploaded_at) ?? null,
   };
-  const encryptedPayload = await encryptVaultJson(vaultKey, cloudId, 'book', cloudId, inner);
+  const encryptedPayload = await encryptVaultJson(key, cloudId, 'book', cloudId, inner);
   return {
     bookHash: cloudId,
     encryptedPayload,
@@ -213,27 +280,32 @@ export const encryptSyncBookRecord = async (
 
 export const decryptSyncBookRecord = async (
   record: RawSyncBook,
-  vaultKey: string,
+  key: string,
+  scope: 'vault' | 'sync' = 'vault',
 ): Promise<RawSyncBook | null> => {
   if (!record.encrypted_payload) return record;
   const cloudId = record.book_hash.toLowerCase();
   try {
     const inner = await decryptVaultJson<EncryptedBookInner>(
-      vaultKey,
+      key,
       cloudId,
       'book',
       cloudId,
       record.encrypted_payload,
     );
     if (!inner?.hash) return null;
-    const expectedCloudId = await deriveHiddenCloudId(vaultKey, inner.hash);
+    const expectedCloudId = await deriveHiddenCloudId(key, inner.hash);
     if (expectedCloudId !== cloudId) {
-      console.warn('Encrypted book cloudId verification failed; rejecting spoofed record');
       return null;
     }
-    const privacy = usePrivacyStore.getState();
-    if (typeof privacy.registerHiddenBookHash === 'function' && !privacy.isBookHidden(inner.hash)) {
-      void privacy.registerHiddenBookHash(inner.hash);
+    if (scope === 'vault') {
+      const privacy = usePrivacyStore.getState();
+      if (
+        typeof privacy.registerHiddenBookHash === 'function' &&
+        !privacy.isBookHidden(inner.hash)
+      ) {
+        void privacy.registerHiddenBookHash(inner.hash);
+      }
     }
     return {
       user_id: record.user_id,
@@ -261,20 +333,29 @@ export const decryptSyncBookRecord = async (
       uploaded_at: record.uploaded_at ?? toIsoOrNull(inner.uploadedAt),
       synced_at: record.synced_at,
     };
-  } catch (error) {
-    console.warn('Failed to decrypt synced book record:', error);
+  } catch {
     return null;
   }
 };
 
+export const tryDecryptSyncBookRecord = async (
+  record: RawSyncBook,
+): Promise<{ record: RawSyncBook; scope: 'vault' | 'sync' } | null> => {
+  for (const candidate of getCandidateDecryptKeys()) {
+    const decrypted = await decryptSyncBookRecord(record, candidate.key, candidate.scope);
+    if (decrypted) return { record: decrypted, scope: candidate.scope };
+  }
+  return null;
+};
+
 export const encryptSyncConfigRecord = async (
   config: Partial<BookConfig & BookDataRecord>,
-  vaultKey: string,
+  key: string,
 ): Promise<EncryptedSyncConfigWire> => {
   const raw = config as Record<string, unknown>;
   const localHash = config.bookHash || config.book_hash;
   if (!localHash) throw new Error('Missing bookHash for encrypted config sync');
-  const cloudId = await deriveHiddenCloudId(vaultKey, localHash);
+  const cloudId = await deriveHiddenCloudId(key, localHash);
   const inner: EncryptedConfigInner = {
     bookHash: localHash,
     metaHash: config.metaHash,
@@ -288,7 +369,7 @@ export const encryptSyncConfigRecord = async (
     updatedAt: config.updatedAt ?? toMillis(config.updated_at),
     deletedAt: toMillis(config.deleted_at) ?? null,
   };
-  const encryptedPayload = await encryptVaultJson(vaultKey, cloudId, 'config', cloudId, inner);
+  const encryptedPayload = await encryptVaultJson(key, cloudId, 'config', cloudId, inner);
   return {
     bookHash: cloudId,
     encryptedPayload,
@@ -300,20 +381,20 @@ export const encryptSyncConfigRecord = async (
 
 export const decryptSyncConfigRecord = async (
   record: DBBookConfig,
-  vaultKey: string,
+  key: string,
 ): Promise<DBBookConfig | null> => {
   if (!record.encrypted_payload) return record;
   const cloudId = record.book_hash.toLowerCase();
   try {
     const inner = await decryptVaultJson<EncryptedConfigInner>(
-      vaultKey,
+      key,
       cloudId,
       'config',
       cloudId,
       record.encrypted_payload,
     );
     if (!inner?.bookHash) return null;
-    const expectedCloudId = await deriveHiddenCloudId(vaultKey, inner.bookHash);
+    const expectedCloudId = await deriveHiddenCloudId(key, inner.bookHash);
     if (expectedCloudId !== cloudId) return null;
     return {
       user_id: record.user_id,
@@ -327,20 +408,19 @@ export const decryptSyncConfigRecord = async (
       updated_at: record.updated_at ?? toIsoOrNull(inner.updatedAt) ?? undefined,
       deleted_at: record.deleted_at ?? toIsoOrNull(inner.deletedAt),
     };
-  } catch (error) {
-    console.warn('Failed to decrypt synced config record:', error);
+  } catch {
     return null;
   }
 };
 
 export const encryptSyncNoteRecord = async (
   note: Partial<BookNote & BookDataRecord>,
-  vaultKey: string,
+  key: string,
 ): Promise<EncryptedSyncNoteWire> => {
   const raw = note as Record<string, unknown>;
   const localHash = note.bookHash || note.book_hash;
   if (!localHash || !note.id) throw new Error('Missing bookHash or note id for encrypted sync');
-  const cloudId = await deriveHiddenCloudId(vaultKey, localHash);
+  const cloudId = await deriveHiddenCloudId(key, localHash);
   const inner: EncryptedNoteInner = {
     bookHash: localHash,
     metaHash: note.metaHash,
@@ -359,7 +439,7 @@ export const encryptSyncNoteRecord = async (
     updatedAt: note.updatedAt ?? toMillis(note.updated_at),
     deletedAt: note.deletedAt ?? toMillis(note.deleted_at) ?? null,
   };
-  const encryptedPayload = await encryptVaultJson(vaultKey, cloudId, 'note', note.id, inner);
+  const encryptedPayload = await encryptVaultJson(key, cloudId, 'note', note.id, inner);
   return {
     bookHash: cloudId,
     id: note.id,
@@ -373,20 +453,20 @@ export const encryptSyncNoteRecord = async (
 
 export const decryptSyncNoteRecord = async (
   record: DBBookNote,
-  vaultKey: string,
+  key: string,
 ): Promise<DBBookNote | null> => {
   if (!record.encrypted_payload) return record;
   const cloudId = record.book_hash.toLowerCase();
   try {
     const inner = await decryptVaultJson<EncryptedNoteInner>(
-      vaultKey,
+      key,
       cloudId,
       'note',
       record.id,
       record.encrypted_payload,
     );
     if (!inner?.bookHash || !inner.id) return null;
-    const expectedCloudId = await deriveHiddenCloudId(vaultKey, inner.bookHash);
+    const expectedCloudId = await deriveHiddenCloudId(key, inner.bookHash);
     if (expectedCloudId !== cloudId) return null;
     return {
       user_id: record.user_id,
@@ -407,26 +487,35 @@ export const decryptSyncNoteRecord = async (
       updated_at: record.updated_at ?? toIsoOrNull(inner.updatedAt) ?? undefined,
       deleted_at: record.deleted_at ?? toIsoOrNull(inner.deletedAt),
     };
-  } catch (error) {
-    console.warn('Failed to decrypt synced note record:', error);
+  } catch {
     return null;
   }
 };
 
 export const prepareSyncPayloadForPush = async (payload: SyncData): Promise<SyncData> => {
   const vaultKey = getUnlockedVaultKey();
+  const syncKey = getUnlockedSyncKey();
+  const blockPlaintext = isSyncKeyPendingUnlock();
   const next: SyncData = {};
 
   if (payload.books) {
     const outBooks: SyncData['books'] = [];
     for (const book of payload.books) {
       const localHash = book.hash || book.book_hash;
-      if (localHash && isBookHiddenInPrivacy(localHash)) {
+      if (!localHash) {
+        if (!syncKey && !blockPlaintext) outBooks.push(book);
+        continue;
+      }
+      if (isBookHiddenInPrivacy(localHash)) {
         if (!vaultKey) continue;
         outBooks.push(
           (await encryptSyncBookRecord(book, vaultKey)) as NonNullable<SyncData['books']>[number],
         );
-      } else {
+      } else if (syncKey) {
+        outBooks.push(
+          (await encryptSyncBookRecord(book, syncKey)) as NonNullable<SyncData['books']>[number],
+        );
+      } else if (!blockPlaintext) {
         outBooks.push(book);
       }
     }
@@ -437,14 +526,24 @@ export const prepareSyncPayloadForPush = async (payload: SyncData): Promise<Sync
     const outConfigs: SyncData['configs'] = [];
     for (const config of payload.configs) {
       const localHash = config.bookHash || config.book_hash;
-      if (localHash && isBookHiddenInPrivacy(localHash)) {
+      if (!localHash) {
+        if (!syncKey && !blockPlaintext) outConfigs.push(config);
+        continue;
+      }
+      if (isBookHiddenInPrivacy(localHash)) {
         if (!vaultKey) continue;
         outConfigs.push(
           (await encryptSyncConfigRecord(config, vaultKey)) as NonNullable<
             SyncData['configs']
           >[number],
         );
-      } else {
+      } else if (syncKey) {
+        outConfigs.push(
+          (await encryptSyncConfigRecord(config, syncKey)) as NonNullable<
+            SyncData['configs']
+          >[number],
+        );
+      } else if (!blockPlaintext) {
         outConfigs.push(config);
       }
     }
@@ -455,14 +554,24 @@ export const prepareSyncPayloadForPush = async (payload: SyncData): Promise<Sync
     const outNotes: SyncData['notes'] = [];
     for (const note of payload.notes) {
       const localHash = note.bookHash || note.book_hash;
-      if (localHash && isBookHiddenInPrivacy(localHash)) {
+      if (!localHash) {
+        if (!syncKey && !blockPlaintext) outNotes.push(note);
+        continue;
+      }
+      if (isBookHiddenInPrivacy(localHash)) {
         if (!vaultKey) continue;
         outNotes.push(
           (await encryptSyncNoteRecord(note, vaultKey)) as unknown as NonNullable<
             SyncData['notes']
           >[number],
         );
-      } else {
+      } else if (syncKey) {
+        outNotes.push(
+          (await encryptSyncNoteRecord(note, syncKey)) as unknown as NonNullable<
+            SyncData['notes']
+          >[number],
+        );
+      } else if (!blockPlaintext) {
         outNotes.push(note);
       }
     }
@@ -473,8 +582,8 @@ export const prepareSyncPayloadForPush = async (payload: SyncData): Promise<Sync
 };
 
 export const decryptSyncResult = async (result: SyncResult): Promise<SyncResult> => {
-  const vaultKey = getUnlockedVaultKey();
-  const lockedEncryptedBooks: RawSyncBook[] = [];
+  const candidates = getCandidateDecryptKeys();
+  const undecryptedBooks: RawSyncBook[] = [];
 
   const books = result.books
     ? (
@@ -482,21 +591,21 @@ export const decryptSyncResult = async (result: SyncResult): Promise<SyncResult>
           result.books.map(async (raw) => {
             const dbBook = raw as unknown as RawSyncBook;
             if (!dbBook.encrypted_payload) return raw;
-            if (!vaultKey) {
-              lockedEncryptedBooks.push(dbBook);
+            const decrypted = await tryDecryptSyncBookRecord(dbBook);
+            if (!decrypted) {
+              undecryptedBooks.push(dbBook);
               // Keep the opaque encrypted row so pullBooksPaged preserves page size and
               // cursor progress; useSync skips undecrypted rows when building syncedBooks.
               return raw;
             }
-            const decrypted = await decryptSyncBookRecord(dbBook, vaultKey);
-            return (decrypted as unknown as NonNullable<SyncResult['books']>[number]) ?? null;
+            return decrypted.record as unknown as NonNullable<SyncResult['books']>[number];
           }),
         )
       ).filter((item): item is NonNullable<SyncResult['books']>[number] => item !== null)
     : result.books;
 
-  if (lockedEncryptedBooks.length > 0) {
-    stashPendingEncryptedBooks(lockedEncryptedBooks);
+  if (undecryptedBooks.length > 0) {
+    stashPendingEncryptedBooks(undecryptedBooks);
   }
 
   const configs = result.configs
@@ -505,9 +614,13 @@ export const decryptSyncResult = async (result: SyncResult): Promise<SyncResult>
           result.configs.map(async (raw) => {
             const dbConfig = raw as unknown as DBBookConfig;
             if (!dbConfig.encrypted_payload) return raw;
-            if (!vaultKey) return null;
-            const decrypted = await decryptSyncConfigRecord(dbConfig, vaultKey);
-            return (decrypted as unknown as NonNullable<SyncResult['configs']>[number]) ?? null;
+            for (const candidate of candidates) {
+              const decrypted = await decryptSyncConfigRecord(dbConfig, candidate.key);
+              if (decrypted) {
+                return decrypted as unknown as NonNullable<SyncResult['configs']>[number];
+              }
+            }
+            return null;
           }),
         )
       ).filter((item): item is NonNullable<SyncResult['configs']>[number] => item !== null)
@@ -519,9 +632,13 @@ export const decryptSyncResult = async (result: SyncResult): Promise<SyncResult>
           result.notes.map(async (raw) => {
             const dbNote = raw as unknown as DBBookNote;
             if (!dbNote.encrypted_payload) return raw;
-            if (!vaultKey) return null;
-            const decrypted = await decryptSyncNoteRecord(dbNote, vaultKey);
-            return (decrypted as unknown as NonNullable<SyncResult['notes']>[number]) ?? null;
+            for (const candidate of candidates) {
+              const decrypted = await decryptSyncNoteRecord(dbNote, candidate.key);
+              if (decrypted) {
+                return decrypted as unknown as NonNullable<SyncResult['notes']>[number];
+              }
+            }
+            return null;
           }),
         )
       ).filter((item): item is NonNullable<SyncResult['notes']>[number] => item !== null)

@@ -5,17 +5,19 @@ import i18n from '@/i18n/i18n';
 import { useEffect } from 'react';
 import { IconContext } from 'react-icons';
 
-import { AuthProvider } from '@/context/AuthContext';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { DropdownProvider } from '@/context/DropdownContext';
 import { SyncProvider } from '@/context/SyncContext';
 import { useEnv } from '@/context/EnvContext';
 import { initSystemThemeListener, loadDataTheme } from '@/store/themeStore';
 import { initializePrivacyStore, usePrivacyStore } from '@/store/privacyStore';
+import { useSyncKeyStore } from '@/store/syncKeyStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { revokeAllHiddenCoverBlobUrls } from '@/services/vaultLocal';
 import { hydrateVaultOnUnlock } from '@/services/vaultMigration';
+import CloudEncryptionDialog from '@/components/CloudEncryptionDialog';
 import { useSafeAreaInsets } from '@/hooks/useSafeAreaInsets';
 import { useSettingsSync } from '@/hooks/useSettingsSync';
 import { usePrivacySync } from '@/hooks/usePrivacySync';
@@ -31,6 +33,34 @@ import { navigationStack } from '@/utils/navigationStack';
 const PrivacySyncBridge = () => {
   usePrivacySync();
   return null;
+};
+
+const SyncKeyBridge = () => {
+  const { user } = useAuth();
+  const { appService } = useEnv();
+
+  useEffect(() => {
+    if (!user?.id) {
+      useSyncKeyStore.getState().clearForLogout();
+      return;
+    }
+    void useSyncKeyStore.getState().initForUser(user.id);
+  }, [user?.id]);
+
+  useEffect(() => {
+    const unsubscribe = useSyncKeyStore.subscribe((state, previous) => {
+      const unlockedNow =
+        state.status === 'unlocked' &&
+        Boolean(state.syncKey) &&
+        (previous.status !== 'unlocked' || previous.syncKey !== state.syncKey);
+      if (unlockedNow && appService && user) {
+        void hydrateVaultOnUnlock(appService, true);
+      }
+    });
+    return () => unsubscribe();
+  }, [appService, user]);
+
+  return <CloudEncryptionDialog />;
 };
 
 const Providers = ({ children }: { children: React.ReactNode }) => {
@@ -68,6 +98,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
       const cloudLockActivated = state.isCloudUnlockRequired && !previous.isCloudUnlockRequired;
       const privacyModeLocked = !state.isUnlocked && previous.isUnlocked;
       if (!cloudLockActivated && !privacyModeLocked) return;
+      useSyncKeyStore.getState().clearMemorySecrets();
       revokeAllHiddenCoverBlobUrls();
       if (cloudLockActivated) {
         useBookDataStore.setState({ booksData: {} });
@@ -149,6 +180,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   return (
     <AuthProvider>
       <PrivacySyncBridge />
+      <SyncKeyBridge />
       <IconContext.Provider value={{ size: `${iconSize}px` }}>
         <SyncProvider>
           <DropdownProvider>{children}</DropdownProvider>

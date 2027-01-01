@@ -3,6 +3,8 @@
 import { createContext, useState, useContext, useCallback, useMemo, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import type { User } from '@supabase/supabase-js';
+import { clearPendingEncryptedBooks } from '@/services/vaultSync';
+import { useSyncKeyStore } from '@/store/syncKeyStore';
 import { supabase } from '@/utils/supabase';
 
 interface AuthContextType {
@@ -36,6 +38,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       localStorage.removeItem('token');
       localStorage.removeItem('refresh_token');
       localStorage.removeItem('user');
+      useSyncKeyStore.getState().clearForLogout();
+      clearPendingEncryptedBooks();
       setToken(null);
       setUser(null);
       setBackendRevision((value) => value + 1);
@@ -105,6 +109,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       await supabase.auth.signOut();
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+      useSyncKeyStore.getState().clearForLogout();
+      clearPendingEncryptedBooks();
       setToken(null);
       setUser(null);
     }

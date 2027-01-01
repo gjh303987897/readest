@@ -64,6 +64,8 @@ export const generateVaultKey = (): string => {
   return bytesToBase64(raw);
 };
 
+export const MASTER_RECOVERY_PREFIX = 'RMK1-';
+
 export const formatRecoveryKey = (vaultKey: string): string => {
   if (!isValidVaultKey(vaultKey)) throw new Error('Invalid vault key');
   const hex = Array.from(base64ToBytes(vaultKey), (byte) =>
@@ -71,6 +73,9 @@ export const formatRecoveryKey = (vaultKey: string): string => {
   ).join('');
   return (hex.toUpperCase().match(/.{1,8}/g) ?? []).join('-');
 };
+
+export const formatMasterRecoveryKey = (masterKey: string): string =>
+  `${MASTER_RECOVERY_PREFIX}${formatRecoveryKey(masterKey)}`;
 
 export const parseRecoveryKey = (input: string): string | null => {
   const cleaned = input.replace(/[\s-]+/g, '').toLowerCase();
@@ -80,6 +85,44 @@ export const parseRecoveryKey = (input: string): string | null => {
     bytes[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
   }
   return bytesToBase64(bytes);
+};
+
+export const parseAnyRecoveryKey = (
+  input: string,
+): { kind: 'master' | 'legacy'; key: string } | null => {
+  const trimmed = input.trim();
+  if (/^rmk1[\s-]+/i.test(trimmed)) {
+    const rest = trimmed.replace(/^rmk1[\s-]+/i, '');
+    const parsed = parseRecoveryKey(rest);
+    return parsed ? { kind: 'master', key: parsed } : null;
+  }
+  const parsed = parseRecoveryKey(trimmed);
+  return parsed ? { kind: 'legacy', key: parsed } : null;
+};
+
+export const deriveMasterSubkey = async (
+  masterKey: string,
+  scope: 'sync' | 'vault',
+): Promise<string> => {
+  if (!isValidVaultKey(masterKey)) throw new Error('Invalid master key');
+  const master = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(base64ToBytes(masterKey)),
+    'HKDF',
+    false,
+    ['deriveBits'],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: toArrayBuffer(textEncoder.encode('readest-master-v1')),
+      info: toArrayBuffer(textEncoder.encode(`${scope}-key-v1`)),
+    },
+    master,
+    VAULT_KEY_BYTES * 8,
+  );
+  return bytesToBase64(new Uint8Array(bits));
 };
 
 export const deriveHiddenCloudId = async (

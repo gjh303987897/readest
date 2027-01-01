@@ -39,11 +39,11 @@ const enter = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
 
 describe('PrivacyPanel PIN input', () => {
-  it('accepts only digits and limits pasted input to 12 digits', () => {
+  it('accepts arbitrary characters (letters, digits, symbols) up to 128 characters', () => {
     openPanel();
-    enter('PIN', '12ab345678901234');
+    enter('PIN', 'My@Pin123456!');
     expect((screen.getByLabelText('PIN', { exact: true }) as HTMLInputElement).value).toBe(
-      '123456789012',
+      'My@Pin123456!',
     );
   });
 
@@ -70,7 +70,7 @@ describe('PrivacyPanel PIN input', () => {
     expect(document.activeElement).toBe(input);
     expect(input.getAttribute('aria-invalid')).toBe('true');
     expect(input.getAttribute('aria-describedby')).toContain(error.id);
-    expect(error.textContent).toBe('PIN must contain 8 to 12 digits');
+    expect(error.textContent).toBe('PIN must be at least 8 characters');
     expect(privacy.setPin).not.toHaveBeenCalled();
   });
 

@@ -1,15 +1,18 @@
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
   HardDrive,
   KeyRound,
+  Lock,
   LogIn,
   LogOut,
   Mail,
@@ -28,7 +31,12 @@ import {
   getStoredBackendConnection,
   isAdminUser,
 } from '@/services/backendEndpoint';
+import { isValidPrivacyPin, MAX_PRIVACY_PIN_LENGTH } from '@/services/privacyService';
+import { changeUnifiedPin } from '@/services/unifiedPinService';
+import { formatMasterRecoveryKey, formatRecoveryKey } from '@/services/vaultCrypto';
+import { usePrivacyStore } from '@/store/privacyStore';
 import { useSettingsStore } from '@/store/settingsStore';
+import { useSyncKeyStore } from '@/store/syncKeyStore';
 import { getStoragePlanData } from '@/utils/access';
 import { eventDispatcher } from '@/utils/event';
 import { navigateToLogin, navigateToUpdateEmail } from '@/utils/nav';
@@ -65,6 +73,44 @@ const AccountSection = () => {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
+
+  const {
+    status: syncKeyStatus,
+    syncKey,
+    masterKey: syncMasterKey,
+    remoteRecord: syncRemoteRecord,
+    initForUser: initSyncKeyForUser,
+    setPromptOpen: setSyncKeyPromptOpen,
+    revealRecoveryKeyWithPin,
+  } = useSyncKeyStore();
+  const privacyMasterKey = usePrivacyStore((state) => state.masterKey);
+  const [syncPassOpen, setSyncPassOpen] = useState(false);
+  const [currentSyncPass, setCurrentSyncPass] = useState('');
+  const [nextSyncPass, setNextSyncPass] = useState('');
+  const [confirmSyncPass, setConfirmSyncPass] = useState('');
+  const [savingSyncPass, setSavingSyncPass] = useState(false);
+  const [syncPassError, setSyncPassError] = useState('');
+  const [syncPassSuccess, setSyncPassSuccess] = useState('');
+  const [showSyncRecoveryKey, setShowSyncRecoveryKey] = useState(false);
+  const [revealedRecoveryKey, setRevealedRecoveryKey] = useState('');
+  const [revealPinPrompt, setRevealPinPrompt] = useState(false);
+  const [revealPinInput, setRevealPinInput] = useState('');
+  const [revealPinError, setRevealPinError] = useState('');
+  const [revealingRecovery, setRevealingRecovery] = useState(false);
+  const [copiedSyncRecovery, setCopiedSyncRecovery] = useState(false);
+  const [migratingCloud, setMigratingCloud] = useState(false);
+
+  const activeMasterKey = syncMasterKey || privacyMasterKey;
+  const formattedSyncRecoveryKey = useMemo(() => {
+    if (revealedRecoveryKey) return revealedRecoveryKey;
+    try {
+      if (activeMasterKey) return formatMasterRecoveryKey(activeMasterKey);
+      if (syncKey && !syncRemoteRecord?.envelope) return formatRecoveryKey(syncKey);
+      return '';
+    } catch {
+      return '';
+    }
+  }, [activeMasterKey, revealedRecoveryKey, syncKey, syncRemoteRecord?.envelope]);
 
   const storage = useMemo(() => {
     if (!token) return null;
@@ -172,6 +218,117 @@ const AccountSection = () => {
       );
     } finally {
       setSavingPassword(false);
+    }
+  };
+
+  const handleSaveSyncPassphrase = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSyncPassError('');
+    setSyncPassSuccess('');
+    if (!isValidPrivacyPin(nextSyncPass)) {
+      setSyncPassError(_('PIN must be at least 8 characters'));
+      return;
+    }
+    if (nextSyncPass !== confirmSyncPass) {
+      setSyncPassError(_('PINs do not match'));
+      return;
+    }
+    setSavingSyncPass(true);
+    try {
+      const ok = await changeUnifiedPin(currentSyncPass, nextSyncPass);
+      if (!ok) {
+        setSyncPassError(_('Incorrect PIN'));
+        return;
+      }
+      setCurrentSyncPass('');
+      setNextSyncPass('');
+      setConfirmSyncPass('');
+      setSyncPassSuccess(_('Security PIN updated.'));
+    } catch {
+      setSyncPassError(_('Failed to update security PIN'));
+    } finally {
+      setSavingSyncPass(false);
+    }
+  };
+
+  const handleToggleRevealRecoveryKey = () => {
+    if (showSyncRecoveryKey) {
+      setShowSyncRecoveryKey(false);
+      setRevealPinPrompt(false);
+      setRevealPinInput('');
+      setRevealPinError('');
+      return;
+    }
+    if (formattedSyncRecoveryKey) {
+      setShowSyncRecoveryKey(true);
+      return;
+    }
+    setRevealPinPrompt((prev) => !prev);
+    setRevealPinError('');
+  };
+
+  const handleUnlockRecoveryKey = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (revealingRecovery) return;
+    setRevealPinError('');
+    setRevealingRecovery(true);
+    try {
+      const key = await revealRecoveryKeyWithPin(revealPinInput);
+      if (!key) {
+        setRevealPinError(_('Incorrect PIN'));
+        return;
+      }
+      setRevealedRecoveryKey(key);
+      setShowSyncRecoveryKey(true);
+      setRevealPinPrompt(false);
+      setRevealPinInput('');
+    } finally {
+      setRevealingRecovery(false);
+    }
+  };
+
+  const handleCopySyncRecoveryKey = async () => {
+    if (!formattedSyncRecoveryKey) return;
+    try {
+      await navigator.clipboard.writeText(formattedSyncRecoveryKey);
+      setCopiedSyncRecovery(true);
+      setTimeout(() => setCopiedSyncRecovery(false), 2000);
+    } catch {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        message: _('Unable to copy recovery key'),
+      });
+    }
+  };
+
+  const handleMigrateExistingCloudBooks = async () => {
+    if (migratingCloud || !syncKey) return;
+    setMigratingCloud(true);
+    try {
+      const [{ default: envConfig }, { migrateAllPublicBooksToEncryptedSync }] = await Promise.all([
+        import('@/services/environment'),
+        import('@/services/vaultMigration'),
+      ]);
+      const appService = await envConfig.getAppService().catch(() => null);
+      const { migrated, failed } = await migrateAllPublicBooksToEncryptedSync(appService);
+      eventDispatcher.dispatch('toast', {
+        type: failed > 0 ? 'error' : 'info',
+        timeout: 3500,
+        message:
+          failed > 0
+            ? _('Encrypted {{migrated}} book(s); {{failed}} failed', {
+                migrated: String(migrated),
+                failed: String(failed),
+              })
+            : _('Encrypted {{migrated}} book(s) on server', { migrated: String(migrated) }),
+      });
+    } catch {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        message: _('Failed to encrypt existing cloud books'),
+      });
+    } finally {
+      setMigratingCloud(false);
     }
   };
 
@@ -443,6 +600,304 @@ const AccountSection = () => {
           </div>
         )}
       </BoxedList>
+
+      {user && (
+        <BoxedList title={_('Cloud Encryption')} data-setting-id='settings.general.cloudEncryption'>
+          <div className='flex min-h-16 flex-wrap items-center justify-between gap-3 px-4 py-3'>
+            <div className='flex min-w-0 flex-1 items-start gap-2.5'>
+              {syncKeyStatus === 'unlocked' ? (
+                <ShieldCheck
+                  aria-hidden='true'
+                  className='text-base-content/75 mt-0.5 h-4 w-4 shrink-0'
+                />
+              ) : (
+                <Lock aria-hidden='true' className='text-base-content/60 mt-0.5 h-4 w-4 shrink-0' />
+              )}
+              <div className='min-w-0 flex-1'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <SettingLabel>
+                    {syncKeyStatus === 'unlocked'
+                      ? _('End-to-end cloud encryption active')
+                      : syncKeyStatus === 'needs_unlock'
+                        ? _('Cloud encryption locked')
+                        : _('Set up cloud encryption')}
+                  </SettingLabel>
+                  {storedConnection?.requireEncryptedSync && (
+                    <span className='eink-bordered bg-base-200 text-base-content/75 rounded-full px-2 py-0.5 text-[0.75em]'>
+                      {_('Server enforced')}
+                    </span>
+                  )}
+                </div>
+                <p className='text-base-content/65 mt-0.5 text-[0.85em]'>
+                  {syncKeyStatus === 'unlocked'
+                    ? _(
+                        'All books, covers, progress, bookmarks, and notes are encrypted before leaving this device. Shares your single Security PIN with Privacy Mode.',
+                      )
+                    : _(
+                        'Set or enter your Security PIN so all synced data is encrypted on your server.',
+                      )}
+                </p>
+              </div>
+            </div>
+            {syncKeyStatus !== 'unlocked' && (
+              <button
+                type='button'
+                className='btn btn-contrast btn-sm shrink-0'
+                disabled={syncKeyStatus === 'loading'}
+                onClick={() => {
+                  if (user?.id && (syncKeyStatus === 'error' || syncKeyStatus === 'idle')) {
+                    void initSyncKeyForUser(user.id);
+                  }
+                  setSettingsDialogOpen(false);
+                  setSyncKeyPromptOpen(true);
+                }}
+              >
+                {syncKeyStatus === 'needs_unlock'
+                  ? _('Unlock')
+                  : syncKeyStatus === 'error'
+                    ? _('Retry')
+                    : _('Set Up')}
+              </button>
+            )}
+          </div>
+
+          {syncKeyStatus === 'unlocked' && syncKey && (
+            <>
+              <SettingsRow
+                label={_('Recovery Key')}
+                description={_(
+                  'Save offline to recover all cloud books and hidden vault if you forget your PIN.',
+                )}
+              >
+                <div className='flex shrink-0 items-center gap-1.5'>
+                  <button
+                    type='button'
+                    className='btn btn-ghost btn-sm eink-bordered'
+                    onClick={handleToggleRevealRecoveryKey}
+                  >
+                    {showSyncRecoveryKey ? (
+                      <EyeOff aria-hidden='true' className='h-4 w-4' />
+                    ) : (
+                      <Eye aria-hidden='true' className='h-4 w-4' />
+                    )}
+                    <span>{showSyncRecoveryKey ? _('Hide') : _('Reveal')}</span>
+                  </button>
+                  {formattedSyncRecoveryKey && (
+                    <button
+                      type='button'
+                      className='btn btn-ghost btn-sm eink-bordered'
+                      onClick={() => void handleCopySyncRecoveryKey()}
+                    >
+                      {copiedSyncRecovery ? (
+                        <Check aria-hidden='true' className='h-4 w-4' />
+                      ) : (
+                        <Copy aria-hidden='true' className='h-4 w-4' />
+                      )}
+                      <span>{copiedSyncRecovery ? _('Copied') : _('Copy')}</span>
+                    </button>
+                  )}
+                </div>
+              </SettingsRow>
+              {revealPinPrompt && !showSyncRecoveryKey && (
+                <form
+                  onSubmit={handleUnlockRecoveryKey}
+                  className='bg-base-200/35 border-base-200 space-y-2 border-t px-4 py-3'
+                >
+                  <SettingsRow label={_('Security PIN')} className='!px-0'>
+                    <SettingsInput
+                      type='password'
+                      value={revealPinInput}
+                      maxLength={MAX_PRIVACY_PIN_LENGTH}
+                      autoComplete='current-password'
+                      placeholder={_('Enter PIN to reveal')}
+                      aria-label={_('Security PIN')}
+                      disabled={revealingRecovery}
+                      className='w-56 !max-w-[60%] !pe-2'
+                      onChange={(event) => {
+                        setRevealPinInput(event.target.value.slice(0, MAX_PRIVACY_PIN_LENGTH));
+                        setRevealPinError('');
+                      }}
+                    />
+                  </SettingsRow>
+                  {revealPinError && (
+                    <p role='alert' className='text-error flex items-center gap-1.5 text-[0.85em]'>
+                      <CircleAlert aria-hidden='true' className='h-3.5 w-3.5 shrink-0' />
+                      <span>{revealPinError}</span>
+                    </p>
+                  )}
+                  <div className='flex justify-end gap-2'>
+                    <button
+                      type='button'
+                      className='btn btn-ghost btn-sm'
+                      disabled={revealingRecovery}
+                      onClick={() => {
+                        setRevealPinPrompt(false);
+                        setRevealPinInput('');
+                        setRevealPinError('');
+                      }}
+                    >
+                      {_('Cancel')}
+                    </button>
+                    <button
+                      type='submit'
+                      className='btn btn-contrast btn-sm'
+                      disabled={revealingRecovery || !isValidPrivacyPin(revealPinInput)}
+                    >
+                      {revealingRecovery ? _('Working...') : _('Reveal')}
+                    </button>
+                  </div>
+                </form>
+              )}
+              {showSyncRecoveryKey && formattedSyncRecoveryKey && (
+                <div className='px-4 py-3'>
+                  <code className='bg-base-200 eink-bordered block break-all rounded-md px-3 py-2 font-mono text-xs select-all'>
+                    {formattedSyncRecoveryKey}
+                  </code>
+                </div>
+              )}
+
+              <div>
+                <button
+                  type='button'
+                  aria-expanded={syncPassOpen}
+                  onClick={() => {
+                    setSyncPassOpen((open) => !open);
+                    setSyncPassError('');
+                    setSyncPassSuccess('');
+                  }}
+                  className='hover:bg-base-200/60 flex min-h-14 w-full items-center justify-between gap-3 px-4 text-start transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content/15'
+                >
+                  <span className='flex min-w-0 items-center gap-2.5'>
+                    <KeyRound
+                      aria-hidden='true'
+                      className='text-base-content/70 h-4 w-4 shrink-0'
+                    />
+                    <SettingLabel>{_('Change Security PIN')}</SettingLabel>
+                  </span>
+                  <ChevronDown
+                    aria-hidden='true'
+                    className={clsx(
+                      'text-base-content/50 h-4 w-4 shrink-0 transition-transform duration-150',
+                      syncPassOpen && 'rotate-180',
+                    )}
+                  />
+                </button>
+                {syncPassOpen && (
+                  <form
+                    onSubmit={handleSaveSyncPassphrase}
+                    className='bg-base-200/35 border-base-200 space-y-2 border-t px-4 py-3'
+                  >
+                    <SettingsRow label={_('Current PIN')} className='!px-0'>
+                      <SettingsInput
+                        type='password'
+                        value={currentSyncPass}
+                        maxLength={MAX_PRIVACY_PIN_LENGTH}
+                        autoComplete='current-password'
+                        placeholder={_('Current PIN')}
+                        aria-label={_('Current PIN')}
+                        disabled={savingSyncPass}
+                        className='w-56 !max-w-[60%] !pe-2'
+                        onChange={(event) =>
+                          setCurrentSyncPass(event.target.value.slice(0, MAX_PRIVACY_PIN_LENGTH))
+                        }
+                      />
+                    </SettingsRow>
+                    <SettingsRow label={_('New PIN')} className='!px-0'>
+                      <SettingsInput
+                        type='password'
+                        value={nextSyncPass}
+                        maxLength={MAX_PRIVACY_PIN_LENGTH}
+                        autoComplete='new-password'
+                        placeholder={_('At least 8 characters')}
+                        aria-label={_('New PIN')}
+                        disabled={savingSyncPass}
+                        className='w-56 !max-w-[60%] !pe-2'
+                        onChange={(event) =>
+                          setNextSyncPass(event.target.value.slice(0, MAX_PRIVACY_PIN_LENGTH))
+                        }
+                      />
+                    </SettingsRow>
+                    <SettingsRow label={_('Confirm PIN')} className='!px-0'>
+                      <SettingsInput
+                        type='password'
+                        value={confirmSyncPass}
+                        maxLength={MAX_PRIVACY_PIN_LENGTH}
+                        autoComplete='new-password'
+                        placeholder={_('Re-enter PIN')}
+                        aria-label={_('Confirm PIN')}
+                        disabled={savingSyncPass}
+                        className='w-56 !max-w-[60%] !pe-2'
+                        onChange={(event) =>
+                          setConfirmSyncPass(event.target.value.slice(0, MAX_PRIVACY_PIN_LENGTH))
+                        }
+                      />
+                    </SettingsRow>
+                    {syncPassError && (
+                      <p
+                        role='alert'
+                        className='text-error flex items-center gap-1.5 text-[0.85em]'
+                      >
+                        <CircleAlert aria-hidden='true' className='h-3.5 w-3.5 shrink-0' />
+                        <span>{syncPassError}</span>
+                      </p>
+                    )}
+                    {syncPassSuccess && (
+                      <p
+                        role='status'
+                        className='text-success flex items-center gap-1.5 text-[0.85em]'
+                      >
+                        <CheckCircle2 aria-hidden='true' className='h-3.5 w-3.5 shrink-0' />
+                        <span>{syncPassSuccess}</span>
+                      </p>
+                    )}
+                    <div className='flex justify-end gap-2 pt-1'>
+                      <button
+                        type='button'
+                        className='btn btn-ghost btn-sm'
+                        disabled={savingSyncPass}
+                        onClick={() => {
+                          setSyncPassOpen(false);
+                          setCurrentSyncPass('');
+                          setNextSyncPass('');
+                          setConfirmSyncPass('');
+                          setSyncPassError('');
+                        }}
+                      >
+                        {_('Cancel')}
+                      </button>
+                      <button
+                        type='submit'
+                        className='btn btn-contrast btn-sm'
+                        disabled={
+                          savingSyncPass || !currentSyncPass || !nextSyncPass || !confirmSyncPass
+                        }
+                      >
+                        {savingSyncPass ? _('Saving...') : _('Save')}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              <SettingsRow
+                label={_('Encrypt Existing Cloud Books')}
+                description={_(
+                  'Re-encrypt any older unencrypted cloud books and purge legacy plaintext copies on the server.',
+                )}
+              >
+                <button
+                  type='button'
+                  className='btn btn-ghost btn-sm eink-bordered shrink-0'
+                  disabled={migratingCloud}
+                  onClick={() => void handleMigrateExistingCloudBooks()}
+                >
+                  {migratingCloud ? _('Encrypting...') : _('Encrypt Now')}
+                </button>
+              </SettingsRow>
+            </>
+          )}
+        </BoxedList>
+      )}
 
       <BoxedList title={_('Sync Server')} data-setting-id='settings.general.server'>
         <div className='flex min-h-16 flex-wrap items-center justify-between gap-3 px-4 py-3'>

@@ -138,7 +138,11 @@ export const connectBackendEndpoint = async (
     if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
       connection[key] = value;
   }
-  for (const key of ['signupEnabled', 'emailChangeRequiresConfirmation'] as const) {
+  for (const key of [
+    'signupEnabled',
+    'emailChangeRequiresConfirmation',
+    'requireEncryptedSync',
+  ] as const) {
     if (typeof config[key] === 'boolean') connection[key] = config[key];
   }
   persistBackendConnection(connection);

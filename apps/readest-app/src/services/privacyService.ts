@@ -27,6 +27,7 @@ export interface PrivacyPayload {
   credential: PrivacyCredential;
   hiddenBookHashes: string[];
   vaultKey?: string;
+  masterKey?: string;
 }
 
 const ITERATIONS = 210_000;
@@ -122,7 +123,8 @@ export const isPrivacyPayload = (value: unknown): value is PrivacyPayload => {
     isPrivacyCredential(payload.credential) &&
     Array.isArray(payload.hiddenBookHashes) &&
     payload.hiddenBookHashes.every((hash) => typeof hash === 'string' && hash.length > 0) &&
-    (payload.vaultKey === undefined || isValidVaultKey(payload.vaultKey))
+    (payload.vaultKey === undefined || isValidVaultKey(payload.vaultKey)) &&
+    (payload.masterKey === undefined || isValidVaultKey(payload.masterKey))
   );
 };
 
@@ -215,6 +217,7 @@ export const decryptPrivacyEnvelopeWithKey = async (
     credential: payload.credential,
     hiddenBookHashes: [...new Set(payload.hiddenBookHashes)],
     ...(payload.vaultKey ? { vaultKey: payload.vaultKey } : {}),
+    ...(payload.masterKey ? { masterKey: payload.masterKey } : {}),
   };
 };
 
@@ -232,12 +235,19 @@ export const unlockPrivacyEnvelope = async (
 };
 
 export const MIN_PRIVACY_PIN_LENGTH = 8;
-export const MAX_PRIVACY_PIN_LENGTH = 12;
+export const MAX_PRIVACY_PIN_LENGTH = 128;
 
-export const isValidPrivacyPin = (pin: string): boolean => /^\d{8,12}$/.test(pin);
+export const isValidPrivacyPin = (pin: string): boolean => {
+  if (typeof pin !== 'string') return false;
+  const trimmed = pin.trim();
+  if (trimmed.length < MIN_PRIVACY_PIN_LENGTH || pin.length > MAX_PRIVACY_PIN_LENGTH) {
+    return false;
+  }
+  return !/[\r\n\0]/.test(pin);
+};
 
 export const createPrivacyCredential = async (pin: string): Promise<PrivacyCredential> => {
-  if (!isValidPrivacyPin(pin)) throw new Error('PIN must contain 8 to 12 digits');
+  if (!isValidPrivacyPin(pin)) throw new Error('PIN must be at least 8 characters');
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const verifier = await deriveVerifier(pin, salt, ITERATIONS);
   return {

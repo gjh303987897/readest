@@ -16,12 +16,16 @@ import {
   revokeHiddenCoverBlobUrl,
 } from '@/services/vaultLocal';
 import {
-  decryptSyncBookRecord,
   drainPendingEncryptedBooks,
+  getUnlockedSyncKey,
   purgeCloudBookData,
+  type RawSyncBook,
+  stashPendingEncryptedBooks,
+  tryDecryptSyncBookRecord,
 } from '@/services/vaultSync';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePrivacyStore } from '@/store/privacyStore';
+import { useSyncKeyStore } from '@/store/syncKeyStore';
 import type { Book, BookConfig } from '@/types/book';
 import type { AppService } from '@/types/system';
 import {
@@ -277,8 +281,15 @@ export const migrateBookToVault = async (
       }
       const recordsSynced = await syncMigratedBookRecord(migratedBook, rawConfigJson, true);
       if (filesReady && recordsSynced) {
-        // Permanently erase legacy plaintext records and files from the server.
+        // Permanently erase legacy plaintext records/files and any syncKey-encrypted copy.
         await purgeCloudBookData(book.hash);
+        const syncKey = getUnlockedSyncKey();
+        if (syncKey) {
+          const syncCloudId = await deriveHiddenCloudId(syncKey, book.hash);
+          if (syncCloudId !== cloudId) {
+            await purgeCloudBookData(syncCloudId);
+          }
+        }
       }
     }
   } catch (error) {
@@ -438,26 +449,86 @@ export const migrateAllBooksFromVault = async (
 };
 
 /**
+ * Migrates all existing non-hidden local/cloud books to syncKey-encrypted cloud
+ * records and .enc files, then purges their legacy plaintext server copies.
+ */
+export const migrateAllPublicBooksToEncryptedSync = async (
+  appService: AppService | null | undefined,
+): Promise<{ migrated: number; failed: number }> => {
+  const syncKey = getUnlockedSyncKey();
+  if (!syncKey || !hasFullFs(appService)) return { migrated: 0, failed: 0 };
+
+  const hiddenHashes = new Set(usePrivacyStore.getState().hiddenBookHashes ?? []);
+  const books = useLibraryStore
+    .getState()
+    .library.filter((book) => !book.deletedAt && !book.cacheOnly && !hiddenHashes.has(book.hash));
+
+  let migrated = 0;
+  let failed = 0;
+  for (const book of books) {
+    try {
+      let rawConfigJson: string | null = null;
+      const cfgPath = getConfigFilename(book);
+      if (await appService.exists(cfgPath, 'Books')) {
+        rawConfigJson = (await appService.readFile(cfgPath, 'Books', 'text')) as string;
+      }
+
+      if (book.uploadedAt) {
+        const plainSource = await findPlainBookSource(appService, book);
+        if (!plainSource) {
+          await appService.downloadBook(book, false, false);
+        }
+        await appService.uploadBook(book);
+      }
+
+      const recordsSynced = await syncMigratedBookRecord(book, rawConfigJson, true);
+      if (recordsSynced) {
+        await purgeCloudBookData(book.hash);
+        migrated += 1;
+      } else {
+        failed += 1;
+      }
+    } catch (error) {
+      failed += 1;
+      console.warn('Failed to migrate book to encrypted sync:', book.hash, error);
+    }
+  }
+  return { migrated, failed };
+};
+
+/**
  * Rehydrates encrypted local vault books and any encrypted cloud book records
- * that arrived while Privacy Mode was locked, merging them into libraryStore.
+ * that arrived while either syncKey or vaultKey was locked, merging decrypted
+ * entries into libraryStore and re-stashing records whose key is still locked.
  */
 export const hydrateVaultOnUnlock = async (
   appService: AppService | null | undefined,
   isLoggedIn: boolean,
 ): Promise<void> => {
   const vaultKey = usePrivacyStore.getState().vaultKey;
-  if (!vaultKey || !appService || typeof appService.loadLibraryBooks !== 'function') return;
+  const syncKey =
+    useSyncKeyStore.getState().status === 'unlocked' ? useSyncKeyStore.getState().syncKey : null;
+  if ((!vaultKey && !syncKey) || !appService || typeof appService.loadLibraryBooks !== 'function') {
+    return;
+  }
 
   try {
-    const diskBooks = await appService.loadLibraryBooks();
+    const diskBooks = vaultKey ? await appService.loadLibraryBooks() : [];
     const pendingEncrypted = drainPendingEncryptedBooks();
     const decryptedCloudBooks: Book[] = [];
+    const stillLocked: RawSyncBook[] = [];
 
     for (const raw of pendingEncrypted) {
-      const decrypted = await decryptSyncBookRecord(raw, vaultKey);
-      if (decrypted) {
-        decryptedCloudBooks.push(transformBookFromDB(decrypted));
+      const result = await tryDecryptSyncBookRecord(raw);
+      if (result) {
+        decryptedCloudBooks.push(transformBookFromDB(result.record));
+      } else {
+        stillLocked.push(raw);
       }
+    }
+
+    if (stillLocked.length > 0) {
+      stashPendingEncryptedBooks(stillLocked);
     }
 
     if (
@@ -497,6 +568,6 @@ export const hydrateVaultOnUnlock = async (
       await appService.saveLibraryBooks(merged);
     }
   } catch (error) {
-    console.warn('Failed to rehydrate encrypted vault books on unlock:', error);
+    console.warn('Failed to rehydrate encrypted cloud books on unlock:', error);
   }
 };
