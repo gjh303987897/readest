@@ -73,7 +73,7 @@ pnpm --filter @readest/readest-app start-web
 pnpm tauri build
 ```
 
-`pnpm tauri build` 会为当前主机平台生成 Tauri 制品。跨平台发布由 [`.github/workflows/build-tauri.yml`](.github/workflows/build-tauri.yml) 处理，目前覆盖 Windows x64/ARM64、Linux x64/ARM64、macOS Intel/Apple Silicon、Android 调试 APK 和 iOS Simulator。
+`pnpm tauri build` 会为当前主机平台生成 Tauri 制品。CI 校验与跨平台构建由 [`.github/workflows/build.yml`](.github/workflows/build.yml) 统一处理（仅在推送到 `main` 或手动触发时运行），在 Lint/单元测试/前端静态构建通过后产出 Windows x64（NSIS）、Linux x64（AppImage）、macOS arm64（DMG）与 Android arm64-v8a APK。
 
 ## 配置与同步
 

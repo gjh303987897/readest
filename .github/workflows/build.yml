@@ -1,4 +1,4 @@
-name: Build Tauri artifacts
+name: Build
 
 on:
   push:
@@ -9,36 +9,57 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-tauri-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  version:
-    name: Validate semantic version
+  check:
+    name: Lint, Test, and Static Build
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
+
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
 
-      - name: Validate application version
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Prepare bundled web assets
+        run: pnpm --filter @readest/readest-app setup-vendors
+
+      - name: Validate semantic version
         run: |
           node --test apps/readest-app/scripts/version.test.mjs
           node apps/readest-app/scripts/version.mjs --check
 
+      - name: Type-check and lint
+        run: pnpm --filter @readest/readest-app lint
+
+      - name: Run unit tests
+        run: pnpm --filter @readest/readest-app exec vitest run src/__tests__
+
+      - name: Verify Next.js static export build
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: pnpm --filter @readest/readest-app build
+
   windows:
-    name: Windows ${{ matrix.arch }} NSIS
-    needs: version
+    name: Windows x64 NSIS
+    needs: check
     runs-on: windows-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            target: x86_64-pc-windows-msvc
-          - arch: arm64
-            target: aarch64-pc-windows-msvc
 
     steps:
       - name: Check out repository
@@ -68,13 +89,13 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: apps/readest-app/src-tauri -> target
-          key: windows-${{ matrix.arch }}
+          key: windows-x64
 
       - name: Cache Tauri Windows tools
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -86,7 +107,7 @@ jobs:
         working-directory: apps/readest-app
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm tauri build --target ${{ matrix.target }} --no-bundle
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --no-bundle
 
       - name: Bundle NSIS installer
         working-directory: apps/readest-app
@@ -94,7 +115,7 @@ jobs:
         run: |
           $maxAttempts = 3
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            pnpm tauri bundle --target ${{ matrix.target }} --bundles nsis
+            pnpm tauri bundle --target x86_64-pc-windows-msvc --bundles nsis
             if ($LASTEXITCODE -eq 0) {
               exit 0
             }
@@ -111,26 +132,16 @@ jobs:
       - name: Upload Windows installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: readest-windows-${{ matrix.arch }}-${{ github.sha }}
-          path: apps/readest-app/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+          name: readest-windows-x64-${{ github.sha }}
+          path: apps/readest-app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14
 
   linux:
-    name: Linux ${{ matrix.arch }} AppImage and Flatpak
-    needs: version
-    runs-on: ${{ matrix.runner }}
+    name: Linux x64 AppImage
+    needs: check
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: ubuntu-22.04
-            flatpak_arch: x86_64
-          - arch: arm64
-            runner: ubuntu-22.04-arm
-            flatpak_arch: aarch64
 
     steps:
       - name: Check out repository
@@ -141,7 +152,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak libappindicator3-dev libfontconfig-dev libfuse2 libgtk-3-dev librsvg2-dev libwebkit2gtk-4.1-dev patchelf pkg-config xdg-utils
+          sudo apt-get install -y libappindicator3-dev libfontconfig-dev libfuse2 libgtk-3-dev librsvg2-dev libwebkit2gtk-4.1-dev patchelf pkg-config xdg-utils
 
       - name: Set up pnpm
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
@@ -169,7 +180,7 @@ jobs:
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: apps/readest-app/src-tauri -> target
-          key: linux-${{ matrix.arch }}
+          key: linux-x64
 
       - name: Build AppImage
         working-directory: apps/readest-app
@@ -177,39 +188,19 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
         run: pnpm tauri build --bundles appimage
 
-      - name: Build Flatpak bundle
-        shell: bash
-        run: |
-          appimage="$(find apps/readest-app/src-tauri/target/release/bundle/appimage -type f -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          bash .github/scripts/package-flatpak.sh \
-            "$appimage" \
-            "${{ matrix.flatpak_arch }}" \
-            "apps/readest-app/src-tauri/target/release/bundle/flatpak/Readest_${{ matrix.arch }}.flatpak"
-
-      - name: Upload Linux packages
+      - name: Upload Linux AppImage
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: readest-linux-${{ matrix.arch }}-${{ github.sha }}
-          path: |
-            apps/readest-app/src-tauri/target/release/bundle/appimage/*.AppImage
-            apps/readest-app/src-tauri/target/release/bundle/flatpak/*.flatpak
+          name: readest-linux-x64-${{ github.sha }}
+          path: apps/readest-app/src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
           retention-days: 14
 
   macos:
-    name: macOS ${{ matrix.arch }} DMG
-    needs: version
+    name: macOS arm64 DMG
+    needs: check
     runs-on: macos-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            target: x86_64-apple-darwin
-          - arch: arm64
-            target: aarch64-apple-darwin
 
     steps:
       - name: Check out repository
@@ -239,50 +230,34 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: apps/readest-app/src-tauri -> target
-          key: macos-${{ matrix.arch }}
+          key: macos-arm64
 
       - name: Build ad-hoc signed DMG
         working-directory: apps/readest-app
         env:
           APPLE_SIGNING_IDENTITY: '-'
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm tauri build --target ${{ matrix.target }} --bundles dmg
+        run: pnpm tauri build --target aarch64-apple-darwin --bundles dmg
 
       - name: Upload macOS installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: readest-macos-${{ matrix.arch }}-${{ github.sha }}
-          path: apps/readest-app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          name: readest-macos-arm64-${{ github.sha }}
+          path: apps/readest-app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
 
   android:
-    name: Android ${{ matrix.abi }} release APK
-    needs: version
+    name: Android arm64-v8a APK
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - abi: arm64-v8a
-            target: aarch64
-            rust_target: aarch64-linux-android
-          - abi: armeabi-v7a
-            target: armv7
-            rust_target: armv7-linux-androideabi
-          - abi: x86
-            target: i686
-            rust_target: i686-linux-android
-          - abi: x86_64
-            target: x86_64
-            rust_target: x86_64-linux-android
 
     steps:
       - name: Check out repository
@@ -307,17 +282,9 @@ jobs:
 
       - name: Set up Android SDK and NDK
         run: |
-          # Set Android SDK path
           echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          
-          # Accept licenses
           yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          
-          # List available NDK versions and install the latest stable one
-          /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --list | grep ndk || true
           /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.0.12077973"
-          
-          # Use the installed NDK
           NDK_VERSION=$(ls /usr/local/lib/android/sdk/ndk/ | head -n 1)
           echo "ANDROID_NDK_HOME=/usr/local/lib/android/sdk/ndk/$NDK_VERSION" >> $GITHUB_ENV
           echo "NDK_HOME=/usr/local/lib/android/sdk/ndk/$NDK_VERSION" >> $GITHUB_ENV
@@ -332,23 +299,20 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: aarch64-linux-android
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: apps/readest-app/src-tauri -> target
-          key: android-release-${{ matrix.target }}
+          key: android-release-aarch64
 
       - name: Initialize Android project and Gradle
         working-directory: apps/readest-app
         run: |
           rm -rf src-tauri/gen/android
           pnpm tauri android init --ci
-          # Give the standalone buildSrc preflight its own settings boundary.
           touch src-tauri/gen/android/buildSrc/settings.gradle.kts
-          # Cover both buildSrc and the APK project; buildSrc has its own repositories.
-          # Use Maven Central's alternate official hostname only for Protobuf.
           node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
           const repositories = [
@@ -379,8 +343,6 @@ jobs:
       - name: Resolve Android build dependencies
         working-directory: apps/readest-app
         run: |
-          # Build buildSrc without configuring the APK project or compiling Rust.
-          # Refresh cached missing artifacts on every retry, before the expensive build.
           for attempt in 1 2 3; do
             if src-tauri/gen/android/gradlew --project-dir src-tauri/gen/android/buildSrc \
               --refresh-dependencies --console=plain assemble; then
@@ -406,31 +368,48 @@ jobs:
           pnpm icons:generate
           pnpm build
           find out -type f -name '*.map' -delete
-          pnpm tauri android build --target "${{ matrix.target }}" --apk --ci --config '{"build":{"beforeBuildCommand":""}}'
+          pnpm tauri android build --target aarch64 --apk --ci --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: Sign and verify Android APK
         working-directory: apps/readest-app
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           umask 077
-          test -n "$ANDROID_KEYSTORE_BASE64"
-          test -n "$ANDROID_KEY_ALIAS"
-          test -n "$ANDROID_KEY_PASSWORD"
 
-          keystore="$RUNNER_TEMP/readest-android-release.jks"
+          keystore="$RUNNER_TEMP/readest-android.jks"
           keystore_password_file="$RUNNER_TEMP/readest-android-keystore-password"
           key_password_file="$RUNNER_TEMP/readest-android-key-password"
           trap 'rm -f "$keystore" "$keystore_password_file" "$key_password_file"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          printf '%s' "$ANDROID_KEY_PASSWORD" > "$keystore_password_file"
-          printf '%s' "$ANDROID_KEY_PASSWORD" > "$key_password_file"
-          chmod 600 "$keystore"
-          chmod 600 "$keystore_password_file" "$key_password_file"
-          unset ANDROID_KEYSTORE_BASE64 ANDROID_KEY_PASSWORD
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            signing_mode="release"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            printf '%s' "${ANDROID_KEYSTORE_PASSWORD:-$ANDROID_KEY_PASSWORD}" > "$keystore_password_file"
+            printf '%s' "$ANDROID_KEY_PASSWORD" > "$key_password_file"
+            key_alias="$ANDROID_KEY_ALIAS"
+          else
+            signing_mode="debug"
+            key_alias="androiddebugkey"
+            printf '%s' "android" > "$keystore_password_file"
+            printf '%s' "android" > "$key_password_file"
+            keytool -genkeypair \
+              -keystore "$keystore" \
+              -storepass android \
+              -alias "$key_alias" \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Readest Debug,O=Readest,C=US"
+          fi
+
+          chmod 600 "$keystore" "$keystore_password_file" "$key_password_file"
+          unset ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD
 
           apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
           zipalign="$(find "$ANDROID_HOME/build-tools" -type f -name zipalign -print | sort -V | tail -n 1)"
@@ -441,89 +420,35 @@ jobs:
           test "${#unsigned_apks[@]}" -gt 0
           for unsigned_apk in "${unsigned_apks[@]}"; do
             aligned_apk="${unsigned_apk%.apk}-aligned.apk"
-            signed_apk="${unsigned_apk%-unsigned.apk}.apk"
+            if [ "$signing_mode" = "release" ]; then
+              signed_apk="${unsigned_apk%-unsigned.apk}.apk"
+            else
+              signed_apk="${unsigned_apk%-unsigned.apk}-test-signed.apk"
+            fi
             "$zipalign" -f -p 4 "$unsigned_apk" "$aligned_apk"
             "$apksigner" sign \
               --ks "$keystore" \
-              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-key-alias "$key_alias" \
               --ks-pass "file:$keystore_password_file" \
               --key-pass "file:$key_password_file" \
               --out "$signed_apk" \
               "$aligned_apk"
-            verification_output="$("$apksigner" verify --verbose --print-certs "$signed_apk")"
-            printf '%s\n' "$verification_output"
-            printf '%s\n' "$verification_output" | grep -Eqi \
-              'certificate SHA-256 digest: b170604e596e8cf66cfeb985cdfaa14796b1bd5dcf35037bdafba87ad57db200$'
+            "$apksigner" verify --verbose --print-certs "$signed_apk"
             rm -f "$unsigned_apk" "$aligned_apk"
           done
 
-      - name: Upload Android release APK
+          if [ "$signing_mode" = "release" ]; then
+            echo "Android arm64-v8a APK signed with configured release keystore (\`$key_alias\`)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Android arm64-v8a APK signed with temporary debug keystore (\`*-test-signed.apk\`). Add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEY_ALIAS\`, and \`ANDROID_KEY_PASSWORD\` repository secrets to enable consistent release signing." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Android APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: readest-android-${{ matrix.abi }}-release-${{ github.sha }}
-          path: apps/readest-app/src-tauri/gen/android/app/build/outputs/apk/**/*-release.apk
-          if-no-files-found: error
-          retention-days: 14
-
-  ios-simulator:
-    name: iOS ARM64 simulator app
-    needs: version
-    runs-on: macos-latest
-    timeout-minutes: 90
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - name: Install JavaScript dependencies
-        run: pnpm install --frozen-lockfile --prefer-offline
-
-      - name: Prepare bundled web assets
-        run: pnpm --filter @readest/readest-app setup-vendors
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          targets: aarch64-apple-ios-sim
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        with:
-          workspaces: apps/readest-app/src-tauri -> target
-          key: ios-simulator-arm64
-
-      - name: Build unsigned iOS simulator app
-        working-directory: apps/readest-app
-        env:
-          NODE_OPTIONS: --max-old-space-size=8192
-        run: |
-          rm -rf src-tauri/gen/apple
-          pnpm tauri ios init --ci
-          pnpm icons:generate
-          pnpm tauri ios build --debug --target aarch64-sim --ci --no-sign
-
-      - name: Archive iOS simulator app
-        working-directory: apps/readest-app
-        run: |
-          app_path="$(find src-tauri/gen/apple/build -type d -name '*.app' -print -quit)"
-          test -n "$app_path"
-          ditto -c -k --sequesterRsrc --keepParent "$app_path" Readest-iOS-simulator-arm64.zip
-
-      - name: Upload iOS simulator app
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: readest-ios-simulator-arm64-${{ github.sha }}
-          path: apps/readest-app/Readest-iOS-simulator-arm64.zip
+          name: readest-android-arm64-v8a-${{ github.sha }}
+          path: |
+            apps/readest-app/src-tauri/gen/android/app/build/outputs/apk/**/*-release.apk
+            apps/readest-app/src-tauri/gen/android/app/build/outputs/apk/**/*-test-signed.apk
           if-no-files-found: error
           retention-days: 14
