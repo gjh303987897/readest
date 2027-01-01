@@ -20,6 +20,7 @@ const DEVICE_ID_STORAGE_KEY = 'readest-stats-device-id-v1';
 const PUBLIC_STATS_STORAGE_KEY = 'readest-reading-stats-v1';
 const VAULT_STATS_STORAGE_KEY = 'readest-vault-reading-stats-v1';
 const PENDING_STATS_STORAGE_KEY = 'readest-reading-stats-pending-v1';
+const PENDING_TOMBSTONES_STORAGE_KEY = 'readest-reading-stats-tombstones-v1';
 const TIMER_LEASE_PREFIX = 'readest-stats-timer-lease-v1:';
 const DEFAULT_TIMER_LEASE_TTL_MS = 15_000;
 
@@ -90,13 +91,26 @@ const isValidReadingStatBucket = (value: unknown): value is ReadingStatBucket =>
   );
 };
 
+export const isReadingStatBucketVisible = (bucket: ReadingStatBucket): boolean => {
+  if (bucket.deletedAt || bucket.durationSeconds <= 0) return false;
+  if (isBookHiddenInPrivacy(bucket.bookHash) && !getUnlockedVaultKey()) return false;
+  return true;
+};
+
 export const loadPublicLocalBuckets = (): ReadingStatBucket[] => {
   if (typeof localStorage === 'undefined') return [];
   try {
     const raw = localStorage.getItem(PUBLIC_STATS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isValidReadingStatBucket) : [];
+    if (!Array.isArray(parsed)) return [];
+    const vaultUnlocked = Boolean(getUnlockedVaultKey());
+    return parsed.filter(
+      (item): item is ReadingStatBucket =>
+        isValidReadingStatBucket(item) &&
+        !item.deletedAt &&
+        (vaultUnlocked || !isBookHiddenInPrivacy(item.bookHash)),
+    );
   } catch {
     return [];
   }
@@ -104,7 +118,7 @@ export const loadPublicLocalBuckets = (): ReadingStatBucket[] => {
 
 export const savePublicLocalBuckets = (buckets: ReadingStatBucket[]): void => {
   if (typeof localStorage === 'undefined') return;
-  const publicOnly = buckets.filter((b) => !isBookHiddenInPrivacy(b.bookHash));
+  const publicOnly = buckets.filter((b) => !b.deletedAt && !isBookHiddenInPrivacy(b.bookHash));
   localStorage.setItem(PUBLIC_STATS_STORAGE_KEY, JSON.stringify(publicOnly));
 };
 
@@ -131,7 +145,7 @@ export const saveVaultLocalBuckets = async (
   buckets: ReadingStatBucket[],
 ): Promise<void> => {
   if (typeof localStorage === 'undefined' || !vaultKey) return;
-  const hiddenOnly = buckets.filter((b) => isBookHiddenInPrivacy(b.bookHash));
+  const hiddenOnly = buckets.filter((b) => !b.deletedAt && isBookHiddenInPrivacy(b.bookHash));
   if (hiddenOnly.length === 0) {
     localStorage.removeItem(VAULT_STATS_STORAGE_KEY);
     return;
@@ -182,11 +196,64 @@ export const clearPendingEncryptedStats = (): void => {
   localStorage.removeItem(PENDING_STATS_STORAGE_KEY);
 };
 
+export const stashPendingStatTombstones = (records: EncryptedReadingStatWire[]): void => {
+  if (typeof localStorage === 'undefined' || records.length === 0) return;
+  try {
+    const raw = localStorage.getItem(PENDING_TOMBSTONES_STORAGE_KEY);
+    const existing: EncryptedReadingStatWire[] = raw ? JSON.parse(raw) : [];
+    const byId = new Map<string, EncryptedReadingStatWire>();
+    for (const row of existing) {
+      if (row?.id && row?.encryptedPayload) byId.set(row.id, row);
+    }
+    for (const row of records) {
+      if (row?.id && row?.encryptedPayload) byId.set(row.id, row);
+    }
+    localStorage.setItem(PENDING_TOMBSTONES_STORAGE_KEY, JSON.stringify([...byId.values()]));
+  } catch {
+    // Ignore storage quota errors.
+  }
+};
+
+export const peekPendingStatTombstones = (): EncryptedReadingStatWire[] => {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PENDING_TOMBSTONES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as EncryptedReadingStatWire[]) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const removePendingStatTombstones = (ids: Iterable<string>): void => {
+  if (typeof localStorage === 'undefined') return;
+  const removeSet = new Set([...ids].map((id) => id.toLowerCase()));
+  if (removeSet.size === 0) return;
+  try {
+    const existing = peekPendingStatTombstones();
+    const remaining = existing.filter((row) => !removeSet.has(row.id.toLowerCase()));
+    if (remaining.length === 0) {
+      localStorage.removeItem(PENDING_TOMBSTONES_STORAGE_KEY);
+    } else {
+      localStorage.setItem(PENDING_TOMBSTONES_STORAGE_KEY, JSON.stringify(remaining));
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+};
+
+export const clearPendingStatTombstones = (): void => {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.removeItem(PENDING_TOMBSTONES_STORAGE_KEY);
+};
+
 export const clearAllLocalReadingStats = (): void => {
   if (typeof localStorage === 'undefined') return;
   localStorage.removeItem(PUBLIC_STATS_STORAGE_KEY);
   localStorage.removeItem(VAULT_STATS_STORAGE_KEY);
   localStorage.removeItem(PENDING_STATS_STORAGE_KEY);
+  localStorage.removeItem(PENDING_TOMBSTONES_STORAGE_KEY);
 };
 
 /**
@@ -250,7 +317,7 @@ export const exportReadingStatsAsJson = (
 ): string => {
   const summary = computeReadingStatsSummary(buckets, 'all', booksByHash);
   const records = [...buckets]
-    .filter((b) => !b.deletedAt && b.durationSeconds > 0)
+    .filter(isReadingStatBucketVisible)
     .sort((a, b) =>
       a.date === b.date ? a.bookHash.localeCompare(b.bookHash) : a.date.localeCompare(b.date),
     )
@@ -305,7 +372,7 @@ export const exportReadingStatsAsCsv = (
     'Progress (%)',
   ].join(',');
   const rows = [...buckets]
-    .filter((b) => !b.deletedAt && b.durationSeconds > 0)
+    .filter(isReadingStatBucketVisible)
     .sort((a, b) =>
       a.date === b.date ? a.bookHash.localeCompare(b.bookHash) : a.date.localeCompare(b.date),
     )
@@ -359,7 +426,7 @@ export const computeDailyGoalProgress = (
 
   const dailyTotals = new Map<string, number>();
   for (const b of allBuckets) {
-    if (b.deletedAt || b.durationSeconds <= 0) continue;
+    if (!isReadingStatBucketVisible(b)) continue;
     dailyTotals.set(b.date, (dailyTotals.get(b.date) ?? 0) + b.durationSeconds);
   }
 
@@ -407,14 +474,13 @@ export const computeDailyGoalProgress = (
   };
 };
 
-export const encryptReadingStatBucket = async (
+export const encryptReadingStatBucketWithKey = async (
   bucket: ReadingStatBucket,
-): Promise<EncryptedReadingStatWire | null> => {
-  const resolved = await resolveCloudKeyForBook(bucket.bookHash);
-  if (!resolved) return null;
-  const cloudRecordId = await deriveReadingStatCloudId(resolved.key, bucket.id);
+  key: string,
+): Promise<EncryptedReadingStatWire> => {
+  const cloudRecordId = await deriveReadingStatCloudId(key, bucket.id);
   const encryptedPayload = await encryptVaultJson(
-    resolved.key,
+    key,
     cloudRecordId,
     'reading-stat',
     cloudRecordId,
@@ -427,6 +493,37 @@ export const encryptReadingStatBucket = async (
     updatedAt: bucket.updatedAt,
     deletedAt: bucket.deletedAt ?? null,
   };
+};
+
+export const encryptScrubbedReadingStatTombstone = async (
+  bucket: ReadingStatBucket,
+  key: string,
+  tombstoneTimestamp: number,
+): Promise<EncryptedReadingStatWire> => {
+  const scrubbed: ReadingStatBucket = {
+    id: bucket.id,
+    deviceId: bucket.deviceId,
+    bookHash: bucket.bookHash,
+    date: bucket.date,
+    durationSeconds: 0,
+    sessionsCount: 0,
+    pageTurns: 0,
+    progressStart: 0,
+    progressEnd: 0,
+    hourlySeconds: {},
+    createdAt: bucket.createdAt,
+    updatedAt: tombstoneTimestamp,
+    deletedAt: tombstoneTimestamp,
+  };
+  return encryptReadingStatBucketWithKey(scrubbed, key);
+};
+
+export const encryptReadingStatBucket = async (
+  bucket: ReadingStatBucket,
+): Promise<EncryptedReadingStatWire | null> => {
+  const resolved = await resolveCloudKeyForBook(bucket.bookHash);
+  if (!resolved) return null;
+  return encryptReadingStatBucketWithKey(bucket, resolved.key);
 };
 
 export const tryDecryptReadingStatRecord = async (
@@ -466,6 +563,9 @@ export const mergeReadingStatBuckets = (
 ): ReadingStatBucket => {
   if (!local) return incoming;
   if (incoming.updatedAt > local.updatedAt) {
+    if (incoming.deletedAt || local.deletedAt) {
+      return incoming;
+    }
     return {
       ...incoming,
       durationSeconds: Math.max(local.durationSeconds, incoming.durationSeconds),
@@ -512,7 +612,7 @@ export const computeReadingStatsSummary = (
   todayDate = new Date(),
 ): ReadingStatsSummary => {
   const todayKey = formatLocalDateKey(todayDate);
-  const validBuckets = allBuckets.filter((b) => !b.deletedAt && b.durationSeconds > 0);
+  const validBuckets = allBuckets.filter(isReadingStatBucketVisible);
 
   // All-time daily totals for streaks & heatmap (unaffected by range filter).
   const allTimeDailySeconds = new Map<string, number>();

@@ -37,8 +37,10 @@ import {
   exportReadingStatsAsCsv,
   exportReadingStatsAsJson,
   formatLocalDateKey,
+  isReadingStatBucketVisible,
   MAX_DAILY_GOAL_MINUTES,
 } from '@/services/readingStatsService';
+import { isBookHiddenInPrivacy } from '@/services/vaultLocal';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePrivacyStore } from '@/store/privacyStore';
 import { useReadingStatsStore } from '@/store/readingStatsStore';
@@ -148,19 +150,29 @@ export default function ReadingStatsPage() {
     return map;
   }, [library]);
 
+  const visibleBuckets = useMemo(
+    () =>
+      Object.values(buckets).filter((bucket) =>
+        privacyUnlocked
+          ? isReadingStatBucketVisible(bucket)
+          : isReadingStatBucketVisible(bucket) && !isBookHiddenInPrivacy(bucket.bookHash),
+      ),
+    [buckets, privacyUnlocked],
+  );
+
   const summary = useMemo(
-    () => computeReadingStatsSummary(Object.values(buckets), range, booksByHash),
-    [buckets, range, booksByHash],
+    () => computeReadingStatsSummary(visibleBuckets, range, booksByHash),
+    [visibleBuckets, range, booksByHash],
   );
 
   const goalProgress = useMemo(
     () =>
       computeDailyGoalProgress(
-        Object.values(buckets),
+        visibleBuckets,
         dailyGoalMinutes,
         summary.dailySeries.map((item) => item.date),
       ),
-    [buckets, dailyGoalMinutes, summary.dailySeries],
+    [visibleBuckets, dailyGoalMinutes, summary.dailySeries],
   );
 
   const maxDailySeconds = useMemo(

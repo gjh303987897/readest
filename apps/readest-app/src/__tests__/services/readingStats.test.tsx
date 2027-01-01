@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
       payloadBytes: number;
       createdAt: string;
       updatedAt: string;
-      deletedAt: null;
+      deletedAt: string | null;
       syncedAt: string;
     }
   >(),
@@ -31,45 +31,52 @@ vi.mock('@/libs/readingStatsSync', () => ({
         encryptedPayload: string;
         createdAt: number | string;
         updatedAt: number | string;
+        deletedAt?: number | string | null;
       }>,
     ) => {
       const nowIso = new Date().toISOString();
       for (const rec of records) {
+        const existing = mocks.cloudRecords.get(rec.id);
+        const nextUpdatedMs = new Date(rec.updatedAt).getTime();
+        const existingUpdatedMs = existing ? new Date(existing.updatedAt).getTime() : -1;
+        if (existing && nextUpdatedMs < existingUpdatedMs) continue;
         mocks.cloudRecords.set(rec.id, {
           id: rec.id,
           encryptedPayload: rec.encryptedPayload,
           payloadBytes: rec.encryptedPayload.length,
           createdAt: new Date(rec.createdAt).toISOString(),
           updatedAt: new Date(rec.updatedAt).toISOString(),
-          deletedAt: null,
+          deletedAt: rec.deletedAt ? new Date(rec.deletedAt).toISOString() : null,
           syncedAt: nowIso,
         });
       }
       const all = [...mocks.cloudRecords.values()];
+      const active = all.filter((item) => !item.deletedAt);
       return {
         records: all,
         usage: {
-          recordCount: all.length,
-          storageBytes: all.reduce((sum, item) => sum + item.payloadBytes, 0),
+          recordCount: active.length,
+          storageBytes: active.reduce((sum, item) => sum + item.payloadBytes, 0),
         },
       };
     },
   ),
   pullReadingStats: vi.fn(async () => {
     const all = [...mocks.cloudRecords.values()];
+    const active = all.filter((item) => !item.deletedAt);
     return {
       records: all,
       usage: {
-        recordCount: all.length,
-        storageBytes: all.reduce((sum, item) => sum + item.payloadBytes, 0),
+        recordCount: active.length,
+        storageBytes: active.reduce((sum, item) => sum + item.payloadBytes, 0),
       },
     };
   }),
   fetchReadingStatsUsage: vi.fn(async () => {
-    const all = [...mocks.cloudRecords.values()];
+    const active = [...mocks.cloudRecords.values()].filter((item) => !item.deletedAt);
     return {
-      recordCount: all.length,
-      storageBytes: all.reduce((sum, item) => sum + item.payloadBytes, 0),
+      recordCount: active.length,
+      storageBytes: active.reduce((sum, item) => sum + item.payloadBytes, 0),
     };
   }),
   purgeCloudReadingStats: vi.fn(async () => {
@@ -120,6 +127,7 @@ vi.mock('@/hooks/useTranslation', () => ({
 
 import ReadingStatsPage, { formatReadingDuration } from '@/app/stats/page';
 import {
+  computeDailyGoalProgress,
   computeReadingStatsSummary,
   encryptReadingStatBucket,
   exportReadingStatsAsCsv,
@@ -130,6 +138,8 @@ import {
   tryAcquireReadingTimerLease,
   tryDecryptReadingStatRecord,
 } from '@/services/readingStatsService';
+import { deriveReadingStatCloudId } from '@/services/vaultCrypto';
+import { migrateBookFromVault, migrateBookToVault } from '@/services/vaultMigration';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePrivacyStore } from '@/store/privacyStore';
 import { useReadingStatsStore } from '@/store/readingStatsStore';
@@ -435,6 +445,182 @@ describe('useReadingStatsStore encrypted persistence and sync', () => {
       .map((b) => b.bookHash)
       .sort();
     expect(hashesAfterUnlock).toEqual([publicHash, hiddenHash]);
+  });
+
+  it('migrates pre-hide reading stats from syncKey to vaultKey and scrubs plaintext/cloud copies so locked rankings never leak', async () => {
+    await useSyncKeyStore.getState().initForUser('u-stats');
+    await useSyncKeyStore.getState().setupPassphrase('MigratePin@2027');
+    await usePrivacyStore.getState().setPin('MigratePin@2027');
+    const syncKey = useSyncKeyStore.getState().syncKey!;
+    const vaultKey = usePrivacyStore.getState().vaultKey!;
+    expect(syncKey).not.toBe(vaultKey);
+
+    // Mixed-case book hash to also verify case-insensitive privacy matching.
+    const mixedBookHash = 'AbCdEf0123456789AbCdEf0123456789';
+    const lowerBookHash = mixedBookHash.toLowerCase();
+    const book = {
+      hash: mixedBookHash,
+      format: 'EPUB' as const,
+      title: 'Secret After Reading',
+      author: 'Confidential Author',
+      createdAt: 100,
+      updatedAt: 100,
+    };
+
+    // 1. Read the book while it is still PUBLIC and sync to cloud (encrypted under syncKey).
+    await useReadingStatsStore.getState().recordReadingDelta({
+      bookHash: mixedBookHash,
+      deltaSeconds: 1800,
+      pageTurns: 25,
+      progress: 0.5,
+      bookTitle: book.title,
+      bookAuthor: book.author,
+      isNewSession: true,
+    });
+    await useReadingStatsStore.getState().syncWithCloud();
+
+    const [bucketId] = Object.keys(useReadingStatsStore.getState().buckets);
+    expect(bucketId).toBeTruthy();
+    const syncCloudId = await deriveReadingStatCloudId(syncKey, bucketId!);
+    const vaultCloudId = await deriveReadingStatCloudId(vaultKey, bucketId!);
+    expect(mocks.cloudRecords.has(syncCloudId)).toBe(true);
+    expect(mocks.cloudRecords.get(syncCloudId)?.deletedAt).toBeNull();
+    expect(localStorage.getItem('readest-reading-stats-v1')).toContain('Secret After Reading');
+
+    // 2. Hide the book via migrateBookToVault: stats must move from public/syncKey to vaultKey.
+    const hiddenOk = await migrateBookToVault(book, { isLoggedIn: true });
+    expect(hiddenOk).toBe(true);
+
+    // Plaintext localStorage must be scrubbed immediately; encrypted vault storage must hold it.
+    const publicAfterHide = localStorage.getItem('readest-reading-stats-v1') ?? '';
+    expect(publicAfterHide).not.toContain(lowerBookHash);
+    expect(publicAfterHide).not.toContain('Secret After Reading');
+    const vaultAfterHide = localStorage.getItem('readest-vault-reading-stats-v1') ?? '';
+    expect(vaultAfterHide.length).toBeGreaterThan(20);
+    expect(vaultAfterHide).not.toContain('Secret After Reading');
+
+    // Cloud syncKey record must be tombstoned and scrubbed; vaultKey record must be active.
+    const syncCloudRow = mocks.cloudRecords.get(syncCloudId);
+    const vaultCloudRow = mocks.cloudRecords.get(vaultCloudId);
+    expect(syncCloudRow?.deletedAt).toBeTruthy();
+    expect(vaultCloudRow?.deletedAt).toBeNull();
+    expect(useReadingStatsStore.getState().cloudUsage?.recordCount).toBe(1);
+
+    // 3. Lock Privacy Mode (keeping syncKey unlocked, simulating locked desktop session / reload).
+    usePrivacyStore.getState().lock();
+    useReadingStatsStore.getState().purgeHiddenFromMemory();
+    useReadingStatsStore.setState({ initialized: false, buckets: {}, vaultBucketIds: [] });
+    await useReadingStatsStore.getState().hydrate();
+    await useReadingStatsStore.getState().syncWithCloud(true);
+
+    // Decrypting the tombstoned syncKey record must NOT resurrect any hidden stats.
+    const lockedBuckets = Object.values(useReadingStatsStore.getState().buckets);
+    expect(lockedBuckets).toHaveLength(0);
+    const lockedSummary = computeReadingStatsSummary(lockedBuckets, 'all', new Map());
+    expect(lockedSummary.bookRankings).toHaveLength(0);
+    expect(lockedSummary.totalSeconds).toBe(0);
+    expect(computeDailyGoalProgress(lockedBuckets, 30, []).todaySeconds).toBe(0);
+    expect(exportReadingStatsAsJson(lockedBuckets, new Map())).not.toContain('Secret After Reading');
+    expect(exportReadingStatsAsCsv(lockedBuckets, new Map())).not.toContain('Secret After Reading');
+
+    // Even if a stale hidden bucket is passed directly while locked, hard filter excludes it.
+    const staleBucket = {
+      id: bucketId!,
+      deviceId: 'dev1',
+      bookHash: lowerBookHash,
+      date: formatLocalDateKey(new Date()),
+      durationSeconds: 999,
+      sessionsCount: 1,
+      pageTurns: 10,
+      progressStart: 0,
+      progressEnd: 0.5,
+      hourlySeconds: { '10': 999 },
+      bookTitle: 'Secret After Reading',
+      bookAuthor: 'Confidential Author',
+      createdAt: 100,
+      updatedAt: 200,
+      deletedAt: null,
+    };
+    expect(computeReadingStatsSummary([staleBucket], 'all', new Map()).bookRankings).toHaveLength(0);
+    expect(exportReadingStatsAsCsv([staleBucket], new Map())).not.toContain('Secret After Reading');
+
+    // 4. Unlock Privacy Mode -> full migrated stats are cleanly restored from vaultKey.
+    await usePrivacyStore.getState().unlock('MigratePin@2027');
+    await useReadingStatsStore.getState().hydrateOnKeyUnlock();
+    const unlockedSummary = computeReadingStatsSummary(
+      Object.values(useReadingStatsStore.getState().buckets),
+      'all',
+      new Map(),
+    );
+    expect(unlockedSummary.bookRankings).toHaveLength(1);
+    expect(unlockedSummary.bookRankings[0]?.title).toBe('Secret After Reading');
+    expect(unlockedSummary.bookRankings[0]?.totalSeconds).toBe(1800);
+    expect(unlockedSummary.bookRankings[0]?.isHidden).toBe(true);
+
+    // 5. Unhide the book via migrateBookFromVault -> moves back to public/syncKey cleanly.
+    const unhiddenOk = await migrateBookFromVault(book, { isLoggedIn: true });
+    expect(unhiddenOk).toBe(true);
+    expect(localStorage.getItem('readest-reading-stats-v1')).toContain('Secret After Reading');
+    expect(localStorage.getItem('readest-vault-reading-stats-v1')).toBeNull();
+    expect(mocks.cloudRecords.get(vaultCloudId)?.deletedAt).toBeTruthy();
+    expect(mocks.cloudRecords.get(syncCloudId)?.deletedAt).toBeNull();
+
+    // Locking Privacy Mode now still keeps the unhidden book visible in rankings.
+    usePrivacyStore.getState().lock();
+    useReadingStatsStore.getState().purgeHiddenFromMemory();
+    const publicRestoredSummary = computeReadingStatsSummary(
+      Object.values(useReadingStatsStore.getState().buckets),
+      'all',
+      new Map(),
+    );
+    expect(publicRestoredSummary.bookRankings).toHaveLength(1);
+    expect(publicRestoredSummary.bookRankings[0]?.isHidden).toBe(false);
+    expect(publicRestoredSummary.bookRankings[0]?.totalSeconds).toBe(1800);
+  });
+
+  it('evicts vault-loaded buckets on purgeHiddenFromMemory even if hiddenBookHashes is empty', () => {
+    const today = formatLocalDateKey(new Date());
+    useReadingStatsStore.setState({
+      buckets: {
+        'dev:pub:1': {
+          id: 'dev:pub:1',
+          deviceId: 'dev',
+          bookHash: 'public-hash',
+          date: today,
+          durationSeconds: 300,
+          sessionsCount: 1,
+          pageTurns: 5,
+          progressStart: 0,
+          progressEnd: 0.2,
+          hourlySeconds: {},
+          createdAt: 1,
+          updatedAt: 1,
+          deletedAt: null,
+        },
+        'dev:sec:1': {
+          id: 'dev:sec:1',
+          deviceId: 'dev',
+          bookHash: 'hidden-hash-cleared',
+          date: today,
+          durationSeconds: 600,
+          sessionsCount: 1,
+          pageTurns: 8,
+          progressStart: 0,
+          progressEnd: 0.4,
+          hourlySeconds: {},
+          createdAt: 1,
+          updatedAt: 1,
+          deletedAt: null,
+        },
+      },
+      vaultBucketIds: ['dev:sec:1'],
+    });
+    usePrivacyStore.setState({ hiddenBookHashes: [], isUnlocked: false, vaultKey: null });
+
+    useReadingStatsStore.getState().purgeHiddenFromMemory();
+
+    expect(Object.keys(useReadingStatsStore.getState().buckets)).toEqual(['dev:pub:1']);
+    expect(useReadingStatsStore.getState().vaultBucketIds).toEqual([]);
   });
 });
 

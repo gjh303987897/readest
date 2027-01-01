@@ -109,15 +109,15 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
       const cloudLockActivated = state.isCloudUnlockRequired && !previous.isCloudUnlockRequired;
       const privacyModeLocked = !state.isUnlocked && previous.isUnlocked;
       if (!cloudLockActivated && !privacyModeLocked) return;
+      const hiddenHashes = new Set([...previous.hiddenBookHashes, ...state.hiddenBookHashes]);
       useSyncKeyStore.getState().clearMemorySecrets();
-      useReadingStatsStore.getState().purgeHiddenFromMemory();
+      useReadingStatsStore.getState().purgeHiddenFromMemory(hiddenHashes);
       revokeAllHiddenCoverBlobUrls();
       if (cloudLockActivated) {
         useBookDataStore.setState({ booksData: {} });
         useSidebarStore.setState({ searchNavStates: {}, searchStatuses: {} });
         return;
       }
-      const hiddenHashes = new Set([...previous.hiddenBookHashes, ...state.hiddenBookHashes]);
       hiddenHashes.forEach((hash) => useBookDataStore.getState().clearBookData(hash));
       useSidebarStore.setState((sidebarState) => ({
         searchNavStates: Object.fromEntries(

@@ -52,8 +52,13 @@ export const revokeAllHiddenCoverBlobUrls = (): void => {
 };
 
 export const isBookHiddenInPrivacy = (bookHash: string): boolean => {
+  if (!bookHash) return false;
   const state = usePrivacyStore.getState();
-  return Array.isArray(state?.hiddenBookHashes) && state.hiddenBookHashes.includes(bookHash);
+  if (!Array.isArray(state?.hiddenBookHashes) || state.hiddenBookHashes.length === 0) {
+    return false;
+  }
+  const target = bookHash.toLowerCase();
+  return state.hiddenBookHashes.some((hash) => hash.toLowerCase() === target);
 };
 
 export const getUnlockedVaultKey = (): string | null => {

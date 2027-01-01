@@ -26,6 +26,7 @@ import {
 } from '@/services/vaultSync';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePrivacyStore } from '@/store/privacyStore';
+import { useReadingStatsStore } from '@/store/readingStatsStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useSyncKeyStore } from '@/store/syncKeyStore';
 import type { Book, BookConfig } from '@/types/book';
@@ -154,6 +155,8 @@ export const migrateBookToVault = async (
   if (!usePrivacyStore.getState().isBookHidden(book.hash)) {
     return false;
   }
+
+  await useReadingStatsStore.getState().migrateBookScope(book.hash, 'to-vault', { isLoggedIn });
 
   const vaultKey = usePrivacyStore.getState().vaultKey;
   if (!vaultKey || !hasFullFs(appService)) {
@@ -391,6 +394,11 @@ export const migrateBookFromVault = async (
   if (usePrivacyStore.getState().isBookHidden(book.hash)) {
     return false;
   }
+
+  await useReadingStatsStore.getState().migrateBookScope(book.hash, 'from-vault', {
+    isLoggedIn,
+    previousVaultKey: vaultKey,
+  });
 
   if (hasFullFs(appService)) {
     const unhiddenBook: Book = {
