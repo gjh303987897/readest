@@ -20,6 +20,8 @@ const DEVICE_ID_STORAGE_KEY = 'readest-stats-device-id-v1';
 const PUBLIC_STATS_STORAGE_KEY = 'readest-reading-stats-v1';
 const VAULT_STATS_STORAGE_KEY = 'readest-vault-reading-stats-v1';
 const PENDING_STATS_STORAGE_KEY = 'readest-reading-stats-pending-v1';
+const TIMER_LEASE_PREFIX = 'readest-stats-timer-lease-v1:';
+const DEFAULT_TIMER_LEASE_TTL_MS = 15_000;
 
 const LOCAL_VAULT_STATS_SCOPE = 'local-reading-stats';
 const LOCAL_VAULT_STATS_RECORD_ID = 'vault-stats-v1';
@@ -164,6 +166,153 @@ export const drainPendingEncryptedStats = (): EncryptedReadingStatWire[] => {
 export const clearPendingEncryptedStats = (): void => {
   if (typeof localStorage === 'undefined') return;
   localStorage.removeItem(PENDING_STATS_STORAGE_KEY);
+};
+
+export const clearAllLocalReadingStats = (): void => {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.removeItem(PUBLIC_STATS_STORAGE_KEY);
+  localStorage.removeItem(VAULT_STATS_STORAGE_KEY);
+  localStorage.removeItem(PENDING_STATS_STORAGE_KEY);
+};
+
+/**
+ * Cross-tab/multi-window lease preventing duplicate reading time accumulation
+ * when the same book is open in multiple tabs or windows simultaneously.
+ */
+export const tryAcquireReadingTimerLease = (
+  bookHash: string,
+  tabId: string,
+  nowMs = Date.now(),
+  ttlMs = DEFAULT_TIMER_LEASE_TTL_MS,
+): boolean => {
+  if (typeof localStorage === 'undefined' || !bookHash || !tabId) return true;
+  const key = `${TIMER_LEASE_PREFIX}${bookHash.toLowerCase()}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tabId?: string; expiresAt?: number };
+      if (
+        parsed.tabId &&
+        parsed.tabId !== tabId &&
+        typeof parsed.expiresAt === 'number' &&
+        parsed.expiresAt > nowMs
+      ) {
+        return false;
+      }
+    }
+    localStorage.setItem(key, JSON.stringify({ tabId, expiresAt: nowMs + ttlMs }));
+    return true;
+  } catch {
+    return true;
+  }
+};
+
+export const releaseReadingTimerLease = (bookHash: string, tabId: string): void => {
+  if (typeof localStorage === 'undefined' || !bookHash || !tabId) return;
+  const key = `${TIMER_LEASE_PREFIX}${bookHash.toLowerCase()}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { tabId?: string };
+    if (parsed.tabId === tabId) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+};
+
+const escapeCsvField = (value: string | number): string => {
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+};
+
+export const exportReadingStatsAsJson = (
+  buckets: ReadingStatBucket[],
+  booksByHash: Map<string, Book>,
+): string => {
+  const summary = computeReadingStatsSummary(buckets, 'all', booksByHash);
+  const records = [...buckets]
+    .filter((b) => !b.deletedAt && b.durationSeconds > 0)
+    .sort((a, b) =>
+      a.date === b.date ? a.bookHash.localeCompare(b.bookHash) : a.date.localeCompare(b.date),
+    )
+    .map((b) => {
+      const book = booksByHash.get(b.bookHash.toLowerCase());
+      return {
+        date: b.date,
+        bookHash: b.bookHash,
+        title: book?.title || b.bookTitle || b.bookHash.slice(0, 8),
+        author: book?.author || b.bookAuthor || '',
+        durationSeconds: b.durationSeconds,
+        sessionsCount: b.sessionsCount,
+        pageTurns: b.pageTurns,
+        progressStart: b.progressStart,
+        progressEnd: b.progressEnd,
+        hourlySeconds: b.hourlySeconds,
+      };
+    });
+  return JSON.stringify(
+    {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      summary: {
+        totalSeconds: summary.totalSeconds,
+        activeDays: summary.activeDays,
+        totalSessions: summary.totalSessions,
+        totalPageTurns: summary.totalPageTurns,
+        booksReadCount: summary.booksReadCount,
+        currentStreak: summary.currentStreak,
+        longestStreak: summary.longestStreak,
+      },
+      books: summary.bookRankings.map(({ coverImageUrl: _cov, ...rest }) => rest),
+      records,
+    },
+    null,
+    2,
+  );
+};
+
+export const exportReadingStatsAsCsv = (
+  buckets: ReadingStatBucket[],
+  booksByHash: Map<string, Book>,
+): string => {
+  const header = [
+    'Date',
+    'Book Title',
+    'Author',
+    'Duration (Minutes)',
+    'Duration (Seconds)',
+    'Sessions',
+    'Page Turns',
+    'Progress (%)',
+  ].join(',');
+  const rows = [...buckets]
+    .filter((b) => !b.deletedAt && b.durationSeconds > 0)
+    .sort((a, b) =>
+      a.date === b.date ? a.bookHash.localeCompare(b.bookHash) : a.date.localeCompare(b.date),
+    )
+    .map((b) => {
+      const book = booksByHash.get(b.bookHash.toLowerCase());
+      const title = book?.title || b.bookTitle || b.bookHash.slice(0, 8);
+      const author = book?.author || b.bookAuthor || '';
+      const minutes = (b.durationSeconds / 60).toFixed(1);
+      const progressPct = Math.round(Math.min(1, Math.max(0, b.progressEnd)) * 100);
+      return [
+        escapeCsvField(b.date),
+        escapeCsvField(title),
+        escapeCsvField(author),
+        escapeCsvField(minutes),
+        escapeCsvField(b.durationSeconds),
+        escapeCsvField(b.sessionsCount),
+        escapeCsvField(b.pageTurns),
+        escapeCsvField(progressPct),
+      ].join(',');
+    });
+  return `\uFEFF${[header, ...rows].join('\r\n')}\r\n`;
 };
 
 export const encryptReadingStatBucket = async (

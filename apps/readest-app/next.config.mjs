@@ -91,6 +91,7 @@ const nextConfig = {
           '@tauri-apps',
           'foliate-js',
           'marked',
+          'next-view-transitions',
         ]),
   ],
   async rewrites() {

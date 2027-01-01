@@ -67,6 +67,10 @@ vi.mock('@/libs/readingStatsSync', () => ({
       storageBytes: all.reduce((sum, item) => sum + item.payloadBytes, 0),
     };
   }),
+  purgeCloudReadingStats: vi.fn(async () => {
+    mocks.cloudRecords.clear();
+    return { recordCount: 0, storageBytes: 0 };
+  }),
 }));
 
 vi.mock('@/libs/syncKeySync', () => ({
@@ -113,8 +117,12 @@ import ReadingStatsPage, { formatReadingDuration } from '@/app/stats/page';
 import {
   computeReadingStatsSummary,
   encryptReadingStatBucket,
+  exportReadingStatsAsCsv,
+  exportReadingStatsAsJson,
   formatLocalDateKey,
+  releaseReadingTimerLease,
   shiftLocalDateKey,
+  tryAcquireReadingTimerLease,
   tryDecryptReadingStatRecord,
 } from '@/services/readingStatsService';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -312,6 +320,52 @@ describe('readingStatsService E2EE and aggregation', () => {
     expect(summary.heatmapDays).toHaveLength(112);
     expect(summary.dailySeries).toHaveLength(7);
   });
+
+  it('enforces cross-tab timer lease mutual exclusion and exports JSON/CSV cleanly', () => {
+    const hash = 'abc123def456';
+    expect(tryAcquireReadingTimerLease(hash, 'tab-a', 1000, 15_000)).toBe(true);
+    expect(tryAcquireReadingTimerLease(hash, 'tab-b', 5000, 15_000)).toBe(false);
+    // Lease owner can renew, and another tab can acquire after expiry or explicit release.
+    expect(tryAcquireReadingTimerLease(hash, 'tab-a', 6000, 15_000)).toBe(true);
+    releaseReadingTimerLease(hash, 'tab-a');
+    expect(tryAcquireReadingTimerLease(hash, 'tab-b', 7000, 15_000)).toBe(true);
+    expect(tryAcquireReadingTimerLease(hash, 'tab-a', 25_000, 15_000)).toBe(true);
+
+    const book: Book = {
+      hash,
+      format: 'EPUB',
+      title: 'Comma, "Quoted" Book',
+      author: 'Author, One',
+      progress: [25, 100],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const buckets: ReadingStatBucket[] = [
+      {
+        id: `d1:${hash}:2027-01-01`,
+        deviceId: 'd1',
+        bookHash: hash,
+        date: '2027-01-01',
+        durationSeconds: 900,
+        sessionsCount: 2,
+        pageTurns: 18,
+        progressStart: 0.1,
+        progressEnd: 0.25,
+        hourlySeconds: { '20': 900 },
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const booksMap = new Map([[hash, book]]);
+    const json = JSON.parse(exportReadingStatsAsJson(buckets, booksMap));
+    expect(json.summary.totalSeconds).toBe(900);
+    expect(json.records[0].title).toBe('Comma, "Quoted" Book');
+
+    const csv = exportReadingStatsAsCsv(buckets, booksMap);
+    expect(csv.startsWith('\uFEFFDate,Book Title,Author')).toBe(true);
+    expect(csv).toContain('"Comma, ""Quoted"" Book"');
+    expect(csv).toContain(',15.0,900,2,18,25');
+  });
 });
 
 describe('useReadingStatsStore encrypted persistence and sync', () => {
@@ -423,6 +477,14 @@ describe('ReadingStatsPage UI', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: '7D' }));
     expect(screen.getByRole('radio', { name: '7D' }).getAttribute('aria-checked')).toBe('true');
+
+    // Inline clear confirmation clears both local and cloud reading stats.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Data' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Clear' }));
+    await waitFor(() =>
+      expect(Object.keys(useReadingStatsStore.getState().buckets)).toHaveLength(0),
+    );
+    expect(mocks.cloudRecords.size).toBe(0);
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to Library' }));
     expect(mocks.pushRouter).toHaveBeenCalledWith('/library');

@@ -66,6 +66,10 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ appService: null }),
 }));
 
+vi.mock('@/utils/access', () => ({
+  getAccessToken: async () => 'mock-access-token',
+}));
+
 import CloudEncryptionDialog from '@/components/CloudEncryptionDialog';
 import { deleteBook, downloadBook, uploadBook } from '@/services/cloudService';
 import {
@@ -81,7 +85,12 @@ import {
   unlockUnifiedPinForCloud,
 } from '@/services/unifiedPinService';
 import { formatMasterRecoveryKey, isVaultBinary } from '@/services/vaultCrypto';
-import { hydrateVaultOnUnlock } from '@/services/vaultMigration';
+import {
+  flushPendingEncryptedLibraryPush,
+  hydrateVaultOnUnlock,
+  migrateAllPublicBooksToEncryptedSync,
+  type PublicMigrationProgress,
+} from '@/services/vaultMigration';
 import {
   decryptSyncResult,
   drainPendingEncryptedBooks,
@@ -563,5 +572,117 @@ describe('CloudEncryptionDialog UI', () => {
     expect(screen.getByText(/^RMK1-/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(useSyncKeyStore.getState().promptOpen).toBe(false);
+  });
+});
+
+describe('P0 encryption migration progress, cancellation, and unlock auto-push', () => {
+  it('reports per-book migration progress and stops immediately when aborted', async () => {
+    const { fs } = createMemoryFs();
+    await useSyncKeyStore.getState().initForUser('u-mig');
+    await useSyncKeyStore.getState().setupPassphrase('MigPin@2027');
+
+    const books: Book[] = [
+      {
+        hash: 'aaaa1111aaaa1111aaaa1111aaaa1111',
+        format: 'EPUB',
+        title: 'First Book',
+        author: 'Author 1',
+        createdAt: 100,
+        updatedAt: 100,
+      },
+      {
+        hash: 'bbbb2222bbbb2222bbbb2222bbbb2222',
+        format: 'EPUB',
+        title: 'Second Book',
+        author: 'Author 2',
+        createdAt: 200,
+        updatedAt: 200,
+      },
+    ];
+    useLibraryStore.getState().setLibrary(books);
+
+    const controller = new AbortController();
+    const progressLog: PublicMigrationProgress[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ books: body.books ?? [], configs: [], notes: [] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    localStorage.setItem('token', 'mock-token');
+
+    const mockAppService = {
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      createDir: fs.createDir,
+      deleteDir: fs.removeDir,
+      openFile: fs.openFile,
+      saveLibraryBooks: vi.fn(async () => {}),
+    } as unknown as AppService;
+
+    try {
+      const result = await migrateAllPublicBooksToEncryptedSync(mockAppService, {
+        signal: controller.signal,
+        onProgress: (p) => {
+          progressLog.push(p);
+          if (p.completed === 1) controller.abort();
+        },
+      });
+      expect(result.cancelled).toBe(true);
+      expect(result.total).toBe(2);
+      expect(result.migrated).toBe(1);
+      expect(progressLog[0]?.total).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('flushes unsynced offline library edits encrypted immediately on unlock', async () => {
+    await useSyncKeyStore.getState().initForUser('u-flush');
+    await useSyncKeyStore.getState().setupPassphrase('FlushPin@2027');
+
+    const bookHash = 'cccc3333cccc3333cccc3333cccc3333';
+    useLibraryStore.getState().setLibrary([
+      {
+        hash: bookHash,
+        format: 'EPUB',
+        title: 'Offline Book',
+        author: 'Offline Author',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ]);
+
+    const pushedPayloads: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'POST') {
+        pushedPayloads.push(String(init.body));
+        const parsed = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ books: parsed.books ?? [], configs: [], notes: [] }), {
+          status: 200,
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    localStorage.setItem('token', 'mock-token');
+
+    const saveLibraryBooks = vi.fn(async () => {});
+    try {
+      const count = await flushPendingEncryptedLibraryPush({
+        saveLibraryBooks,
+      } as unknown as AppService);
+      expect(count).toBe(1);
+      expect(pushedPayloads).toHaveLength(1);
+      expect(pushedPayloads[0]).not.toContain('Offline Book');
+      expect(pushedPayloads[0]).not.toContain(bookHash);
+      expect(useLibraryStore.getState().library[0]?.syncedAt).toBeTruthy();
+      expect(saveLibraryBooks).toHaveBeenCalledOnce();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

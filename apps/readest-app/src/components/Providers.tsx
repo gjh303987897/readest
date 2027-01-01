@@ -17,7 +17,7 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { revokeAllHiddenCoverBlobUrls } from '@/services/vaultLocal';
-import { hydrateVaultOnUnlock } from '@/services/vaultMigration';
+import { flushPendingEncryptedLibraryPush, hydrateVaultOnUnlock } from '@/services/vaultMigration';
 import CloudEncryptionDialog from '@/components/CloudEncryptionDialog';
 import { useSafeAreaInsets } from '@/hooks/useSafeAreaInsets';
 import { useSettingsSync } from '@/hooks/useSettingsSync';
@@ -55,7 +55,9 @@ const SyncKeyBridge = () => {
         Boolean(state.syncKey) &&
         (previous.status !== 'unlocked' || previous.syncKey !== state.syncKey);
       if (unlockedNow && appService && user) {
-        void hydrateVaultOnUnlock(appService, true);
+        void hydrateVaultOnUnlock(appService, true).then(() =>
+          flushPendingEncryptedLibraryPush(appService),
+        );
         void useReadingStatsStore
           .getState()
           .hydrateOnKeyUnlock()
@@ -97,7 +99,10 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
       if (vaultUnlocked && appService) {
         const isLoggedIn =
           typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('token'));
-        void hydrateVaultOnUnlock(appService, isLoggedIn);
+        void hydrateVaultOnUnlock(appService, isLoggedIn).then(() => {
+          if (isLoggedIn) return flushPendingEncryptedLibraryPush(appService);
+          return 0;
+        });
         void useReadingStatsStore.getState().hydrateOnKeyUnlock();
       }
 

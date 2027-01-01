@@ -127,6 +127,7 @@ const LibraryPage = () => {
   const [busyBookHash, setBusyBookHash] = useState<string | null>(null);
   const [isUnlockDialogOpen, setUnlockDialogOpen] = useState(false);
   const [pendingPrivacyBook, setPendingPrivacyBook] = useState<Book | null>(null);
+  const [pendingOpenHiddenBook, setPendingOpenHiddenBook] = useState<Book | null>(null);
   const [isOpdsDialogOpen, setOpdsDialogOpen] = useState(false);
   const [isOpdsPickerOpen, setOpdsPickerOpen] = useState(false);
   const opdsLogin = useOpdsBrowserStore((state) => state.login);
@@ -400,6 +401,12 @@ const LibraryPage = () => {
 
   const handleOpen = async (book: Book) => {
     if (!appService || busyBookHash) return;
+    const privacy = usePrivacyStore.getState();
+    if (privacy.hiddenBookHashes.includes(book.hash) && !privacy.vaultKey) {
+      setPendingOpenHiddenBook(book);
+      setUnlockDialogOpen(true);
+      return;
+    }
     setBusyBookHash(book.hash);
     try {
       let available = await appService.isBookAvailable(book);
@@ -1063,13 +1070,15 @@ const LibraryPage = () => {
       )}
       <PrivacyUnlockDialog
         isOpen={isUnlockDialogOpen}
-        requirePin={!!pendingPrivacyBook}
+        requirePin={!!pendingPrivacyBook || !!pendingOpenHiddenBook}
         onClose={() => {
           setUnlockDialogOpen(false);
           setPendingPrivacyBook(null);
+          setPendingOpenHiddenBook(null);
         }}
         onUnlocked={() => {
           if (pendingPrivacyBook) void handlePrivacyToggle(pendingPrivacyBook);
+          else if (pendingOpenHiddenBook) void handleOpen(pendingOpenHiddenBook);
         }}
       />
       <Toast />

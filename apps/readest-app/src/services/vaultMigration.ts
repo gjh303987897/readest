@@ -20,11 +20,13 @@ import {
   getUnlockedSyncKey,
   purgeCloudBookData,
   type RawSyncBook,
+  resolveCloudKeyForBook,
   stashPendingEncryptedBooks,
   tryDecryptSyncBookRecord,
 } from '@/services/vaultSync';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePrivacyStore } from '@/store/privacyStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { useSyncKeyStore } from '@/store/syncKeyStore';
 import type { Book, BookConfig } from '@/types/book';
 import type { AppService } from '@/types/system';
@@ -448,24 +450,51 @@ export const migrateAllBooksFromVault = async (
   }
 };
 
+export interface PublicMigrationProgress {
+  completed: number;
+  total: number;
+  migrated: number;
+  failed: number;
+  currentTitle?: string;
+}
+
+export interface PublicMigrationOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: PublicMigrationProgress) => void;
+}
+
 /**
  * Migrates all existing non-hidden local/cloud books to syncKey-encrypted cloud
  * records and .enc files, then purges their legacy plaintext server copies.
+ * Supports cancellation and per-book progress reporting.
  */
 export const migrateAllPublicBooksToEncryptedSync = async (
   appService: AppService | null | undefined,
-): Promise<{ migrated: number; failed: number }> => {
+  options: PublicMigrationOptions = {},
+): Promise<{ migrated: number; failed: number; total: number; cancelled: boolean }> => {
+  const { signal, onProgress } = options;
   const syncKey = getUnlockedSyncKey();
-  if (!syncKey || !hasFullFs(appService)) return { migrated: 0, failed: 0 };
+  if (!syncKey || !hasFullFs(appService)) {
+    return { migrated: 0, failed: 0, total: 0, cancelled: false };
+  }
 
   const hiddenHashes = new Set(usePrivacyStore.getState().hiddenBookHashes ?? []);
   const books = useLibraryStore
     .getState()
     .library.filter((book) => !book.deletedAt && !book.cacheOnly && !hiddenHashes.has(book.hash));
 
+  const total = books.length;
+  let completed = 0;
   let migrated = 0;
   let failed = 0;
+
+  onProgress?.({ completed: 0, total, migrated: 0, failed: 0 });
+
   for (const book of books) {
+    if (signal?.aborted) {
+      return { migrated, failed, total, cancelled: true };
+    }
+    onProgress?.({ completed, total, migrated, failed, currentTitle: book.title });
     try {
       let rawConfigJson: string | null = null;
       const cfgPath = getConfigFilename(book);
@@ -476,24 +505,93 @@ export const migrateAllPublicBooksToEncryptedSync = async (
       if (book.uploadedAt) {
         const plainSource = await findPlainBookSource(appService, book);
         if (!plainSource) {
-          await appService.downloadBook(book, false, false);
+          await appService.downloadBook(book, false, false, undefined, signal);
         }
-        await appService.uploadBook(book);
+        if (signal?.aborted) {
+          return { migrated, failed, total, cancelled: true };
+        }
+        await appService.uploadBook(book, undefined, signal);
+      }
+
+      if (signal?.aborted) {
+        return { migrated, failed, total, cancelled: true };
       }
 
       const recordsSynced = await syncMigratedBookRecord(book, rawConfigJson, true);
       if (recordsSynced) {
-        await purgeCloudBookData(book.hash);
+        await purgeCloudBookData(book.hash, signal);
         migrated += 1;
       } else {
         failed += 1;
       }
     } catch (error) {
+      if (signal?.aborted) {
+        return { migrated, failed, total, cancelled: true };
+      }
       failed += 1;
       console.warn('Failed to migrate book to encrypted sync:', book.hash, error);
     }
+    completed += 1;
+    onProgress?.({ completed, total, migrated, failed, currentTitle: book.title });
   }
-  return { migrated, failed };
+  return { migrated, failed, total, cancelled: Boolean(signal?.aborted) };
+};
+
+/**
+ * Flushes local library changes that accumulated while the Security PIN was
+ * locked or offline, pushing them encrypted once syncKey/vaultKey unlocks.
+ */
+export const flushPendingEncryptedLibraryPush = async (
+  appService: AppService | null | undefined,
+): Promise<number> => {
+  const library = useLibraryStore.getState().library;
+  if (library.length === 0) return 0;
+
+  const lastSyncedAtBooks = useSettingsStore.getState().settings.lastSyncedAtBooks ?? 0;
+  const candidates: Book[] = [];
+
+  for (const book of library) {
+    if (book.cacheOnly) continue;
+    const bookSyncedAt = book.syncedAt ?? 0;
+    const latestChange = Math.max(
+      book.updatedAt ?? 0,
+      book.deletedAt ?? 0,
+      book.readingStatusUpdatedAt ?? 0,
+      book.metadataUpdatedAt ?? 0,
+    );
+    const needsPush =
+      !book.syncedAt || latestChange > bookSyncedAt || latestChange > lastSyncedAtBooks;
+    if (!needsPush) continue;
+    const resolved = await resolveCloudKeyForBook(book.hash);
+    if (!resolved) continue;
+    candidates.push(book);
+  }
+
+  if (candidates.length === 0) return 0;
+
+  try {
+    const syncClient = new SyncClient();
+    const payloadBooks = candidates.map(
+      ({ filePath: _fp, altFilePaths: _alt, coverImageUrl: _cov, ...rest }) => rest,
+    );
+    const result = await syncClient.pushChanges({ books: payloadBooks });
+    if (!result?.books) return 0;
+
+    const pushedHashes = new Set(candidates.map((b) => b.hash));
+    const now = Date.now();
+    const latestLibrary = useLibraryStore.getState().library;
+    const updatedLibrary = latestLibrary.map((book) =>
+      pushedHashes.has(book.hash) ? { ...book, syncedAt: now } : book,
+    );
+    useLibraryStore.getState().setLibrary(updatedLibrary);
+    if (appService && typeof appService.saveLibraryBooks === 'function') {
+      await appService.saveLibraryBooks(updatedLibrary);
+    }
+    return candidates.length;
+  } catch (error) {
+    console.warn('Failed to flush pending encrypted library changes on unlock:', error);
+    return 0;
+  }
 };
 
 /**

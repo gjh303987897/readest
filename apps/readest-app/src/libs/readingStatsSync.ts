@@ -83,3 +83,17 @@ export const fetchReadingStatsUsage = async (): Promise<ReadingStatsUsage | null
   const data = (await response.json()) as { usage?: ReadingStatsUsage };
   return isValidUsage(data.usage) ? data.usage : { recordCount: 0, storageBytes: 0 };
 };
+
+export const purgeCloudReadingStats = async (): Promise<ReadingStatsUsage | null> => {
+  const token = await getAccessToken();
+  if (!token) return null;
+
+  const response = await fetchWithAuth(`${getAPIBaseUrl()}/reading-stats`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to clear reading stats (${response.status})`);
+  }
+  const data = (await response.json()) as { usage?: ReadingStatsUsage };
+  return isValidUsage(data.usage) ? data.usage : { recordCount: 0, storageBytes: 0 };
+};

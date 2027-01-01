@@ -396,9 +396,22 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
             onEnter={() => (isUnlocked ? nextPinRef.current?.focus() : void unlockPrivacyMode())}
           />
         )}
-        {hasPin && !isUnlocked && (
+        {hasPin && (!isUnlocked || !vaultKey) && (
           <>
-            <SettingsRow label={_('Unlock Privacy Mode')}>
+            <SettingsRow
+              label={
+                isUnlocked && !vaultKey
+                  ? _('Unlock Encrypted Vault with PIN')
+                  : _('Unlock Privacy Mode')
+              }
+              description={
+                isUnlocked && !vaultKey
+                  ? _(
+                      'Biometric unlock only grants quick view access. Enter your Security PIN to decrypt hidden books.',
+                    )
+                  : undefined
+              }
+            >
               <button
                 type='button'
                 className='btn btn-contrast btn-sm'
@@ -409,7 +422,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
                 {_('Unlock')}
               </button>
             </SettingsRow>
-            {biometricAvailable && biometricEnabled && (
+            {!isUnlocked && biometricAvailable && biometricEnabled && (
               <SettingsRow label={_('Unlock with Biometric')}>
                 <button
                   type='button'
@@ -475,7 +488,9 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
         {hasPin && biometricAvailable && (
           <SettingsRow
             label={_('Biometric Unlock')}
-            description={_('Use fingerprint or face recognition to unlock privacy mode')}
+            description={_(
+              'Quick view unlock using fingerprint or face recognition; Security PIN is still required to decrypt encrypted hidden books.',
+            )}
           >
             <label className='swap swap-flip'>
               <input

@@ -3,9 +3,11 @@ import { create } from 'zustand';
 import {
   fetchReadingStatsUsage,
   pullReadingStats,
+  purgeCloudReadingStats,
   pushReadingStats,
 } from '@/libs/readingStatsSync';
 import {
+  clearAllLocalReadingStats,
   clearPendingEncryptedStats,
   drainPendingEncryptedStats,
   encryptReadingStatBucket,
@@ -55,6 +57,7 @@ interface ReadingStatsState {
   recordReadingDelta: (input: RecordReadingDeltaInput) => Promise<void>;
   syncWithCloud: (forceFullPull?: boolean) => Promise<void>;
   refreshCloudUsage: () => Promise<void>;
+  clearAllStats: () => Promise<void>;
   hydrateOnKeyUnlock: () => Promise<void>;
   purgeHiddenFromMemory: () => void;
   clearForLogout: () => void;
@@ -296,6 +299,22 @@ export const useReadingStatsStore = create<ReadingStatsState>((set, get) => ({
     } catch {
       // Ignore offline/unauthenticated errors.
     }
+  },
+
+  clearAllStats: async () => {
+    const cloudUsage = await purgeCloudReadingStats();
+    clearAllLocalReadingStats();
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LAST_SYNCED_KEY);
+      localStorage.removeItem(DIRTY_IDS_KEY);
+    }
+    set({
+      buckets: {},
+      dirtyIds: [],
+      lastSyncedAt: 0,
+      cloudUsage: cloudUsage ?? { recordCount: 0, storageBytes: 0 },
+      lastSyncError: null,
+    });
   },
 
   hydrateOnKeyUnlock: async () => {

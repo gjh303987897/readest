@@ -46,6 +46,7 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
   const {
     isInitialized: privacyInitialized,
     isUnlocked,
+    vaultKey,
     isCloudUnlockRequired,
     hiddenBookHashes,
   } = usePrivacyStore();
@@ -61,11 +62,12 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
     () => bookKeys.map((key) => key.split('-')[0]!).filter(Boolean),
     [bookKeys],
   );
+  const touchesHiddenBook = [...requestedIds, ...openBookIds].some((id) =>
+    hiddenBookHashes.includes(id),
+  );
   const privacyBlocked =
     privacyInitialized &&
-    (isCloudUnlockRequired ||
-      (!isUnlocked &&
-        [...requestedIds, ...openBookIds].some((id) => hiddenBookHashes.includes(id))));
+    (isCloudUnlockRequired || (touchesHiddenBook && (!isUnlocked || !vaultKey)));
 
   useTheme({ systemUIVisible: settings.alwaysShowStatusBar, appThemeColor: 'base-100' });
   useScreenWakeLock(settings.screenWakeLock, appService?.hasWindow);
@@ -154,6 +156,7 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
         </div>
         <PrivacyUnlockDialog
           isOpen={showPrivacyUnlock}
+          requirePin={isUnlocked && !vaultKey}
           onClose={() => setShowPrivacyUnlock(false)}
         />
       </div>

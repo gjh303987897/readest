@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 
 import { useAuth } from '@/context/AuthContext';
+import {
+  releaseReadingTimerLease,
+  tryAcquireReadingTimerLease,
+} from '@/services/readingStatsService';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useBookProgress } from '@/store/readerProgressStore';
 import { useReadingStatsStore } from '@/store/readingStatsStore';
@@ -34,6 +38,9 @@ export const useReadingStatsTracker = (bookKey: string) => {
   userLoggedInRef.current = Boolean(user);
 
   const bookHash = bookKey.split('-')[0]?.toLowerCase() ?? '';
+  const tabIdRef = useRef<string>(
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+  );
   const stateRef = useRef({
     lastTickAt: Date.now(),
     lastActiveAt: Date.now(),
@@ -79,12 +86,17 @@ export const useReadingStatsTracker = (bookKey: string) => {
       tracker.lastActiveAt = Date.now();
     };
 
+    const tabId = tabIdRef.current;
+
     const accumulateElapsed = () => {
       const now = Date.now();
       const elapsedMs = now - tracker.lastTickAt;
       tracker.lastTickAt = now;
       const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
       if (isVisible && elapsedMs > 0 && now - tracker.lastActiveAt <= IDLE_THRESHOLD_MS) {
+        if (!tryAcquireReadingTimerLease(bookHash, tabId, now)) {
+          return;
+        }
         // Clamp any single tick to avoid huge jumps after OS sleep/hibernate.
         const clampedSeconds = Math.min(elapsedMs / 1000, (TICK_INTERVAL_MS * 3) / 1000);
         tracker.pendingSeconds += clampedSeconds;
@@ -135,15 +147,20 @@ export const useReadingStatsTracker = (bookKey: string) => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         flush(true);
+        releaseReadingTimerLease(bookHash, tabId);
       } else {
         tracker.lastTickAt = Date.now();
         tracker.lastActiveAt = Date.now();
+        tryAcquireReadingTimerLease(bookHash, tabId);
       }
     };
 
     const handlePageHide = () => {
       flush(true);
+      releaseReadingTimerLease(bookHash, tabId);
     };
+
+    tryAcquireReadingTimerLease(bookHash, tabId);
 
     const interval = setInterval(() => {
       accumulateElapsed();
@@ -170,6 +187,7 @@ export const useReadingStatsTracker = (bookKey: string) => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
       flush(true);
+      releaseReadingTimerLease(bookHash, tabId);
     };
   }, [bookKey, bookHash]);
 };

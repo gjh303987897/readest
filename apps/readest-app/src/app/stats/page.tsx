@@ -8,12 +8,14 @@ import {
   BookOpen,
   CalendarDays,
   Clock,
+  Download,
   Flame,
   HardDrive,
   Lock,
   RefreshCw,
   ShieldCheck,
   Sun,
+  Trash2,
 } from 'lucide-react';
 
 import { formatStorageBytes } from '@/components/settings/AccountSection';
@@ -26,7 +28,12 @@ import { useLibrary } from '@/hooks/useLibrary';
 import { useTheme } from '@/hooks/useTheme';
 import { useTrafficLight } from '@/hooks/useTrafficLight';
 import { useTranslation } from '@/hooks/useTranslation';
-import { computeReadingStatsSummary } from '@/services/readingStatsService';
+import {
+  computeReadingStatsSummary,
+  exportReadingStatsAsCsv,
+  exportReadingStatsAsJson,
+  formatLocalDateKey,
+} from '@/services/readingStatsService';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePrivacyStore } from '@/store/privacyStore';
 import { useReadingStatsStore } from '@/store/readingStatsStore';
@@ -35,6 +42,7 @@ import { useSyncKeyStore } from '@/store/syncKeyStore';
 import { useThemeStore } from '@/store/themeStore';
 import type { Book } from '@/types/book';
 import type { DailyReadingPoint, ReadingStatsRange } from '@/types/readingStats';
+import { eventDispatcher } from '@/utils/event';
 import { getPanelTopInset } from '@/utils/insets';
 import { navigateToReader } from '@/utils/nav';
 
@@ -103,10 +111,13 @@ export default function ReadingStatsPage() {
     hydrate,
     syncWithCloud,
     refreshCloudUsage,
+    clearAllStats,
   } = useReadingStatsStore();
 
   const [range, setRange] = useState<ReadingStatsRange>('30d');
   const [selectedDay, setSelectedDay] = useState<DailyReadingPoint | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearingStats, setClearingStats] = useState(false);
 
   useEffect(() => {
     void hydrate().then(() => {
@@ -188,6 +199,66 @@ export default function ReadingStatsPage() {
     if (!book) return;
     navigateToReader(router, [book.hash]);
   };
+
+  const triggerDownload = (content: string, filename: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExport = (format: 'json' | 'csv') => {
+    const allBuckets = Object.values(buckets);
+    const dateStamp = formatLocalDateKey(new Date());
+    if (format === 'json') {
+      triggerDownload(
+        exportReadingStatsAsJson(allBuckets, booksByHash),
+        `readest-reading-stats-${dateStamp}.json`,
+        'application/json;charset=utf-8',
+      );
+    } else {
+      triggerDownload(
+        exportReadingStatsAsCsv(allBuckets, booksByHash),
+        `readest-reading-stats-${dateStamp}.csv`,
+        'text/csv;charset=utf-8',
+      );
+    }
+    eventDispatcher.dispatch('toast', {
+      type: 'info',
+      timeout: 2500,
+      message: _('Reading statistics exported'),
+    });
+  };
+
+  const handleConfirmClearStats = async () => {
+    if (clearingStats) return;
+    setClearingStats(true);
+    try {
+      await clearAllStats();
+      setConfirmClearOpen(false);
+      setSelectedDay(null);
+      eventDispatcher.dispatch('toast', {
+        type: 'info',
+        timeout: 2500,
+        message: _('Reading statistics cleared'),
+      });
+    } catch {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        timeout: 3500,
+        message: _('Failed to clear reading statistics'),
+      });
+    } finally {
+      setClearingStats(false);
+    }
+  };
+
+  const hasAnyStats = Object.values(buckets).some((b) => !b.deletedAt && b.durationSeconds > 0);
 
   return (
     <main
@@ -692,6 +763,63 @@ export default function ReadingStatsPage() {
                 >
                   {syncKeyStatus === 'needs_unlock' ? _('Unlock') : _('Set Up')}
                 </button>
+              )}
+            </div>
+
+            <div className='border-base-200 mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-3'>
+              <div className='flex flex-wrap items-center gap-2'>
+                <button
+                  type='button'
+                  className='btn btn-ghost btn-sm eink-bordered gap-1.5'
+                  disabled={!hasAnyStats}
+                  onClick={() => handleExport('json')}
+                >
+                  <Download aria-hidden='true' className='h-3.5 w-3.5' />
+                  <span>{_('Export JSON')}</span>
+                </button>
+                <button
+                  type='button'
+                  className='btn btn-ghost btn-sm eink-bordered gap-1.5'
+                  disabled={!hasAnyStats}
+                  onClick={() => handleExport('csv')}
+                >
+                  <Download aria-hidden='true' className='h-3.5 w-3.5' />
+                  <span>{_('Export CSV')}</span>
+                </button>
+              </div>
+
+              {!confirmClearOpen ? (
+                <button
+                  type='button'
+                  className='btn btn-ghost btn-sm text-error eink-bordered gap-1.5'
+                  disabled={!hasAnyStats && !(cloudUsage && cloudUsage.recordCount > 0)}
+                  onClick={() => setConfirmClearOpen(true)}
+                >
+                  <Trash2 aria-hidden='true' className='h-3.5 w-3.5' />
+                  <span>{_('Clear Data')}</span>
+                </button>
+              ) : (
+                <div className='flex flex-wrap items-center gap-2'>
+                  <span className='text-error text-xs'>
+                    {_('Clear all local and cloud reading statistics?')}
+                  </span>
+                  <button
+                    type='button'
+                    className='btn btn-ghost btn-sm'
+                    disabled={clearingStats}
+                    onClick={() => setConfirmClearOpen(false)}
+                  >
+                    {_('Cancel')}
+                  </button>
+                  <button
+                    type='button'
+                    className='btn btn-error btn-sm'
+                    disabled={clearingStats}
+                    onClick={() => void handleConfirmClearStats()}
+                  >
+                    {clearingStats ? _('Clearing...') : _('Confirm Clear')}
+                  </button>
+                </div>
               )}
             </div>
           </section>

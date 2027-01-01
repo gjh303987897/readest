@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -34,6 +34,7 @@ import {
 import { isValidPrivacyPin, MAX_PRIVACY_PIN_LENGTH } from '@/services/privacyService';
 import { changeUnifiedPin } from '@/services/unifiedPinService';
 import { formatMasterRecoveryKey, formatRecoveryKey } from '@/services/vaultCrypto';
+import type { PublicMigrationProgress } from '@/services/vaultMigration';
 import { usePrivacyStore } from '@/store/privacyStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useSyncKeyStore } from '@/store/syncKeyStore';
@@ -99,6 +100,14 @@ const AccountSection = () => {
   const [revealingRecovery, setRevealingRecovery] = useState(false);
   const [copiedSyncRecovery, setCopiedSyncRecovery] = useState(false);
   const [migratingCloud, setMigratingCloud] = useState(false);
+  const [migrationProgress, setMigrationProgress] = useState<PublicMigrationProgress | null>(null);
+  const migrationAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      migrationAbortRef.current?.abort();
+    };
+  }, []);
 
   const activeMasterKey = syncMasterKey || privacyMasterKey;
   const formattedSyncRecoveryKey = useMemo(() => {
@@ -303,19 +312,32 @@ const AccountSection = () => {
 
   const handleMigrateExistingCloudBooks = async () => {
     if (migratingCloud || !syncKey) return;
+    const controller = new AbortController();
+    migrationAbortRef.current = controller;
     setMigratingCloud(true);
+    setMigrationProgress({ completed: 0, total: 0, migrated: 0, failed: 0 });
     try {
       const [{ default: envConfig }, { migrateAllPublicBooksToEncryptedSync }] = await Promise.all([
         import('@/services/environment'),
         import('@/services/vaultMigration'),
       ]);
       const appService = await envConfig.getAppService().catch(() => null);
-      const { migrated, failed } = await migrateAllPublicBooksToEncryptedSync(appService);
+      const { migrated, failed, total, cancelled } = await migrateAllPublicBooksToEncryptedSync(
+        appService,
+        {
+          signal: controller.signal,
+          onProgress: (progress) => setMigrationProgress(progress),
+        },
+      );
       eventDispatcher.dispatch('toast', {
         type: failed > 0 ? 'error' : 'info',
         timeout: 3500,
-        message:
-          failed > 0
+        message: cancelled
+          ? _('Cancelled after encrypting {{migrated}} of {{total}} book(s)', {
+              migrated: String(migrated),
+              total: String(total),
+            })
+          : failed > 0
             ? _('Encrypted {{migrated}} book(s); {{failed}} failed', {
                 migrated: String(migrated),
                 failed: String(failed),
@@ -328,8 +350,14 @@ const AccountSection = () => {
         message: _('Failed to encrypt existing cloud books'),
       });
     } finally {
+      migrationAbortRef.current = null;
       setMigratingCloud(false);
+      setMigrationProgress(null);
     }
+  };
+
+  const handleCancelCloudMigration = () => {
+    migrationAbortRef.current?.abort();
   };
 
   return (
@@ -885,15 +913,66 @@ const AccountSection = () => {
                   'Re-encrypt any older unencrypted cloud books and purge legacy plaintext copies on the server.',
                 )}
               >
-                <button
-                  type='button'
-                  className='btn btn-ghost btn-sm eink-bordered shrink-0'
-                  disabled={migratingCloud}
-                  onClick={() => void handleMigrateExistingCloudBooks()}
-                >
-                  {migratingCloud ? _('Encrypting...') : _('Encrypt Now')}
-                </button>
+                {migratingCloud ? (
+                  <button
+                    type='button'
+                    className='btn btn-ghost btn-sm eink-bordered shrink-0'
+                    onClick={handleCancelCloudMigration}
+                  >
+                    {_('Cancel')}
+                  </button>
+                ) : (
+                  <button
+                    type='button'
+                    className='btn btn-ghost btn-sm eink-bordered shrink-0'
+                    onClick={() => void handleMigrateExistingCloudBooks()}
+                  >
+                    {_('Encrypt Now')}
+                  </button>
+                )}
               </SettingsRow>
+              {migratingCloud && migrationProgress && (
+                <div className='bg-base-200/35 border-base-200 space-y-1.5 border-t px-4 py-3'>
+                  <div className='flex items-center justify-between gap-2 text-xs'>
+                    <span className='text-base-content/75 truncate'>
+                      {migrationProgress.currentTitle
+                        ? _('Encrypting {{title}}...', { title: migrationProgress.currentTitle })
+                        : _('Encrypting...')}
+                    </span>
+                    <span className='text-base-content/65 shrink-0 tabular-nums'>
+                      {migrationProgress.completed} / {migrationProgress.total}
+                    </span>
+                  </div>
+                  <div
+                    className='bg-base-200 eink-bordered h-1.5 w-full overflow-hidden rounded-full'
+                    role='progressbar'
+                    aria-label={_('Encrypt Existing Cloud Books')}
+                    aria-valuenow={
+                      migrationProgress.total > 0
+                        ? Math.round((migrationProgress.completed / migrationProgress.total) * 100)
+                        : 0
+                    }
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div
+                      className='bg-base-content/75 h-full rounded-full transition-colors duration-150'
+                      style={{
+                        width: `${
+                          migrationProgress.total > 0
+                            ? Math.max(
+                                4,
+                                Math.round(
+                                  (migrationProgress.completed / migrationProgress.total) * 100,
+                                ),
+                              )
+                            : 10
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </>
           )}
         </BoxedList>
