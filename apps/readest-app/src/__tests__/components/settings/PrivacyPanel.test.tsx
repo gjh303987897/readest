@@ -49,39 +49,39 @@ describe('PrivacyPanel PIN input', () => {
 
   it('reveals each PIN independently and hides it again after clearing', () => {
     openPanel();
-    enter('PIN', '1234');
-    enter('Confirm PIN', '1234');
+    enter('PIN', '12345678');
+    enter('Confirm PIN', '12345678');
     fireEvent.click(screen.getByRole('button', { name: 'Show password: PIN' }));
     expect(screen.getByLabelText('PIN', { exact: true }).getAttribute('type')).toBe('text');
     expect(screen.getByLabelText('Confirm PIN', { exact: true }).getAttribute('type')).toBe(
       'password',
     );
     enter('PIN', '');
-    enter('PIN', '5678');
+    enter('PIN', '56781234');
     expect(screen.getByLabelText('PIN', { exact: true }).getAttribute('type')).toBe('password');
   });
 
   it('focuses the invalid PIN and associates its inline error with the input', () => {
     openPanel();
-    enter('PIN', '123');
+    enter('PIN', '1234567');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const input = screen.getByLabelText('PIN', { exact: true });
     const error = screen.getByRole('alert');
     expect(document.activeElement).toBe(input);
     expect(input.getAttribute('aria-invalid')).toBe('true');
     expect(input.getAttribute('aria-describedby')).toContain(error.id);
-    expect(error.textContent).toBe('PIN must contain 4 to 12 digits');
+    expect(error.textContent).toBe('PIN must contain 8 to 12 digits');
     expect(privacy.setPin).not.toHaveBeenCalled();
   });
 
   it('marks a mismatched confirmation and clears the error when editing', () => {
     openPanel();
-    enter('PIN', '1234');
-    enter('Confirm PIN', '5678');
+    enter('PIN', '12345678');
+    enter('Confirm PIN', '56781234');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(document.activeElement).toBe(screen.getByLabelText('Confirm PIN', { exact: true }));
     expect(screen.getByRole('alert').textContent).toBe('PINs do not match');
-    enter('Confirm PIN', '1234');
+    enter('Confirm PIN', '12345678');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(privacy.setPin).not.toHaveBeenCalled();
   });
@@ -89,10 +89,10 @@ describe('PrivacyPanel PIN input', () => {
   it('saves with Enter even when the dialog intercepts bubbling keys', async () => {
     const { container } = openPanel();
     container.firstElementChild!.addEventListener('keydown', (event) => event.stopPropagation());
-    enter('PIN', '1234');
-    enter('Confirm PIN', '1234');
+    enter('PIN', '12345678');
+    enter('Confirm PIN', '12345678');
     fireEvent.keyDown(screen.getByLabelText('Confirm PIN', { exact: true }), { key: 'Enter' });
-    await waitFor(() => expect(privacy.setPin).toHaveBeenCalledWith('1234'));
+    await waitFor(() => expect(privacy.setPin).toHaveBeenCalledWith('12345678'));
     await waitFor(() =>
       expect((screen.getByLabelText('PIN', { exact: true }) as HTMLInputElement).value).toBe(''),
     );
@@ -108,8 +108,8 @@ describe('PrivacyPanel PIN input', () => {
         }),
     );
     openPanel();
-    enter('PIN', '1234');
-    enter('Confirm PIN', '1234');
+    enter('PIN', '12345678');
+    enter('Confirm PIN', '12345678');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect((screen.getByLabelText('PIN', { exact: true }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.keyDown(screen.getByLabelText('Confirm PIN', { exact: true }), { key: 'Enter' });
@@ -121,21 +121,21 @@ describe('PrivacyPanel PIN input', () => {
     privacy.hasPin = true;
     privacy.isUnlocked = true;
     openPanel();
-    enter('Current PIN', '1111');
-    enter('New PIN', '2222');
-    enter('Confirm PIN', '2222');
+    enter('Current PIN', '11111111');
+    enter('New PIN', '22222222');
+    enter('Confirm PIN', '22222222');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Incorrect PIN'));
     expect(document.activeElement).toBe(screen.getByLabelText('Current PIN', { exact: true }));
-    expect(privacy.changePin).toHaveBeenCalledWith('1111', '2222');
+    expect(privacy.changePin).toHaveBeenCalledWith('11111111', '22222222');
   });
 });
 
 it('restores PIN inputs after a crypto or storage failure', async () => {
   privacy.setPin.mockRejectedValueOnce(new Error('storage failed'));
   openPanel();
-  enter('PIN', '1234');
-  enter('Confirm PIN', '1234');
+  enter('PIN', '12345678');
+  enter('Confirm PIN', '12345678');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() =>
     expect(screen.getByRole('status').textContent).toBe('Failed to save privacy PIN'),
@@ -150,7 +150,7 @@ it('restores controls after removing a PIN fails', async () => {
   privacy.isUnlocked = true;
   privacy.removePin.mockRejectedValueOnce(new Error('storage failed'));
   openPanel();
-  enter('Current PIN', '1234');
+  enter('Current PIN', '12345678');
   fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
   await waitFor(() =>
     expect(screen.getByRole('status').textContent).toBe('Failed to disable Privacy Mode'),

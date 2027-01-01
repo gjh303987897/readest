@@ -3,6 +3,7 @@ import { Fingerprint, LockKeyhole } from 'lucide-react';
 
 import Dialog from '@/components/Dialog';
 import { useTranslation } from '@/hooks/useTranslation';
+import { MIN_PRIVACY_PIN_LENGTH } from '@/services/privacyService';
 import { usePrivacyStore } from '@/store/privacyStore';
 
 interface PrivacyUnlockDialogProps {
@@ -115,7 +116,11 @@ const PrivacyUnlockDialog: React.FC<PrivacyUnlockDialogProps> = ({
           <button type='button' className='btn btn-ghost eink-bordered' onClick={onClose}>
             {_('Cancel')}
           </button>
-          <button type='submit' className='btn btn-contrast' disabled={pin.length < 4 || busy}>
+          <button
+            type='submit'
+            className='btn btn-contrast'
+            disabled={pin.length < MIN_PRIVACY_PIN_LENGTH || busy}
+          >
             {_('Unlock')}
           </button>
         </div>

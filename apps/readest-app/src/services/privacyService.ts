@@ -231,10 +231,13 @@ export const unlockPrivacyEnvelope = async (
   return { payload, key };
 };
 
-export const isValidPrivacyPin = (pin: string): boolean => /^\d{4,12}$/.test(pin);
+export const MIN_PRIVACY_PIN_LENGTH = 8;
+export const MAX_PRIVACY_PIN_LENGTH = 12;
+
+export const isValidPrivacyPin = (pin: string): boolean => /^\d{8,12}$/.test(pin);
 
 export const createPrivacyCredential = async (pin: string): Promise<PrivacyCredential> => {
-  if (!isValidPrivacyPin(pin)) throw new Error('PIN must contain 4 to 12 digits');
+  if (!isValidPrivacyPin(pin)) throw new Error('PIN must contain 8 to 12 digits');
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const verifier = await deriveVerifier(pin, salt, ITERATIONS);
   return {

@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 it('requires PIN to recover the write key after biometric viewing unlock', async () => {
-  await usePrivacyStore.getState().setPin('1234');
+  await usePrivacyStore.getState().setPin('12345678');
   usePrivacyStore.getState().lock();
   usePrivacyStore.getState().setBiometricEnabled(true);
   fixture.authenticate.mockResolvedValue(true);
@@ -46,7 +46,7 @@ it('requires PIN to recover the write key after biometric viewing unlock', async
   const unlocked = vi.fn();
   render(<PrivacyUnlockDialog isOpen requirePin onClose={() => {}} onUnlocked={unlocked} />);
   expect(screen.queryByRole('button', { name: 'Biometric' })).toBeNull();
-  fireEvent.change(screen.getByLabelText('Privacy PIN'), { target: { value: '1234' } });
+  fireEvent.change(screen.getByLabelText('Privacy PIN'), { target: { value: '12345678' } });
   fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
   await waitFor(() => expect(unlocked).toHaveBeenCalledOnce());
   expect(usePrivacyStore.getState().encryptionKey).not.toBeNull();
@@ -55,7 +55,7 @@ it('requires PIN to recover the write key after biometric viewing unlock', async
 });
 
 it('locks and broadcasts even if randomUUID is unavailable', async () => {
-  await usePrivacyStore.getState().setPin('1234');
+  await usePrivacyStore.getState().setPin('12345678');
   vi.stubGlobal('crypto', { randomUUID: undefined });
   expect(() => usePrivacyStore.getState().lock()).not.toThrow();
   expect(usePrivacyStore.getState().isUnlocked).toBe(false);

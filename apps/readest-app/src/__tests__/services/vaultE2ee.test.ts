@@ -196,7 +196,7 @@ describe('vaultCrypto', () => {
 
 describe('dual-layer vault key lifecycle', () => {
   it('preserves vaultKey across PIN changes and recovers access via Recovery Key', async () => {
-    await usePrivacyStore.getState().setPin('1234');
+    await usePrivacyStore.getState().setPin('12345678');
     const originalKey = usePrivacyStore.getState().vaultKey!;
     expect(originalKey).toBeTruthy();
 
@@ -206,7 +206,7 @@ describe('dual-layer vault key lifecycle', () => {
     expect(rawStorage).not.toContain(originalKey);
     expect(rawStorage).not.toContain('0123456789abcdef0123456789abcdef');
 
-    await expect(usePrivacyStore.getState().changePin('1234', '5678')).resolves.toBe(true);
+    await expect(usePrivacyStore.getState().changePin('12345678', '56781234')).resolves.toBe(true);
     expect(usePrivacyStore.getState().vaultKey).toBe(originalKey);
 
     usePrivacyStore.getState().lock();
@@ -214,7 +214,7 @@ describe('dual-layer vault key lifecycle', () => {
 
     const recovery = formatRecoveryKey(originalKey);
     await expect(
-      usePrivacyStore.getState().resetPinWithRecoveryKey(recovery, '9012'),
+      usePrivacyStore.getState().resetPinWithRecoveryKey(recovery, '90123456'),
     ).resolves.toBe(true);
     expect(usePrivacyStore.getState().vaultKey).toBe(originalKey);
     expect(usePrivacyStore.getState().isUnlocked).toBe(true);
@@ -224,7 +224,7 @@ describe('dual-layer vault key lifecycle', () => {
 describe('encrypted local storage and sync transport', () => {
   it('keeps hidden books out of library.json and encrypts local content, config, and nav', async () => {
     const { fs, files } = createMemoryFs();
-    await usePrivacyStore.getState().setPin('1234');
+    await usePrivacyStore.getState().setPin('12345678');
     const hiddenHash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const publicHash = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     await usePrivacyStore.getState().hideBook(hiddenHash);
@@ -303,7 +303,7 @@ describe('encrypted local storage and sync transport', () => {
   });
 
   it('encrypts hidden sync records under anonymous cloudId and stashes encrypted rows while locked', async () => {
-    await usePrivacyStore.getState().setPin('1234');
+    await usePrivacyStore.getState().setPin('12345678');
     const vaultKey = usePrivacyStore.getState().vaultKey!;
     const hiddenHash = 'cccccccccccccccccccccccccccccccc';
     await usePrivacyStore.getState().hideBook(hiddenHash);
@@ -421,7 +421,7 @@ describe('encrypted local storage and sync transport', () => {
 
   it('migrates a book bidirectionally between plaintext and encrypted vault storage', async () => {
     const { fs, files } = createMemoryFs();
-    await usePrivacyStore.getState().setPin('1234');
+    await usePrivacyStore.getState().setPin('12345678');
     const hash = 'dddddddddddddddddddddddddddddddd';
     const book: Book = {
       hash,

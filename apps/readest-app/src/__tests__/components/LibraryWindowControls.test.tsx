@@ -82,7 +82,7 @@ describe('Library privacy actions', () => {
     libraryState.loaded = true;
     const book = { hash: 'private', title: 'Private book', format: 'EPUB', author: '' } as Book;
     useLibraryStore.getState().setLibrary([book]);
-    await usePrivacyStore.getState().setPin('1234');
+    await usePrivacyStore.getState().setPin('12345678');
     const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
     render(
       <DropdownProvider>
@@ -104,7 +104,7 @@ describe('Library privacy actions', () => {
     await act(async () => usePrivacyStore.getState().lock());
     expect(screen.queryByRole('button', { name: 'Open {{title}}' })).toBeNull();
     await act(async () => {
-      expect(await usePrivacyStore.getState().unlock('1234')).toBe(true);
+      expect(await usePrivacyStore.getState().unlock('12345678')).toBe(true);
     });
     expect(screen.getByRole('button', { name: 'Open {{title}}' })).toBeTruthy();
 
@@ -120,7 +120,7 @@ describe('Library privacy actions', () => {
     useLibraryStore
       .getState()
       .setLibrary([{ hash: 'private', title: 'Private book', format: 'EPUB', author: '' } as Book]);
-    await usePrivacyStore.getState().setPin('1234');
+    await usePrivacyStore.getState().setPin('12345678');
     usePrivacyStore.setState({ encryptionKey: null });
     render(
       <DropdownProvider>
@@ -131,7 +131,7 @@ describe('Library privacy actions', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Hide in Privacy Mode' }));
     expect(usePrivacyStore.getState().hiddenBookHashes).toEqual([]);
     const input = screen.getByLabelText('Privacy PIN');
-    fireEvent.change(input, { target: { value: '1234' } });
+    fireEvent.change(input, { target: { value: '12345678' } });
     fireEvent.submit(input.closest('form')!);
     await waitFor(() => expect(usePrivacyStore.getState().hiddenBookHashes).toEqual(['private']));
     expect(screen.getByTitle('Hidden in Privacy Mode')).toBeTruthy();
@@ -142,7 +142,7 @@ describe('Library privacy actions', () => {
     useLibraryStore
       .getState()
       .setLibrary([{ hash: 'private', title: 'Private book', format: 'EPUB', author: '' } as Book]);
-    await usePrivacyStore.getState().setPin('1234');
+    await usePrivacyStore.getState().setPin('12345678');
     vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
       throw new Error('Storage full');
     });

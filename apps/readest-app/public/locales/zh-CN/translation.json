@@ -2202,5 +2202,8 @@
   "Privacy PIN reset with recovery key": "已通过恢复密钥重置隐私 PIN",
   "Failed to reset privacy PIN": "重置隐私 PIN 失败",
   "Reset PIN": "重置 PIN",
-  "Hidden books, covers, reading progress, bookmarks, and annotations are end-to-end encrypted on this device and in the cloud using your vault key.": "隐藏书籍的书目信息、封面、电子书文件、阅读进度、书签和批注均使用保险库密钥在本机和云端进行端到端加密存储。"
+  "Hidden books, covers, reading progress, bookmarks, and annotations are end-to-end encrypted on this device and in the cloud using your vault key.": "隐藏书籍的书目信息、封面、电子书文件、阅读进度、书签和批注均使用保险库密钥在本机和云端进行端到端加密存储。",
+  "8-12 digits": "8 至 12 位数字",
+  "PIN must contain 8 to 12 digits": "PIN 码必须包含 8 至 12 位数字",
+  "Use a numeric PIN with 8 to 12 digits": "使用 8 至 12 位数字 PIN 码"
 }

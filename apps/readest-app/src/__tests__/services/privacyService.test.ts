@@ -20,19 +20,22 @@ const makeBook = (hash: string): Book => ({
 
 describe('privacyService', () => {
   it('stores a salted verifier instead of the PIN and verifies it', async () => {
-    const credential = await createPrivacyCredential('1234');
+    const credential = await createPrivacyCredential('12345678');
 
-    expect(JSON.stringify(credential)).not.toContain('1234');
-    await expect(verifyPrivacyPin('1234', credential)).resolves.toBe(true);
-    await expect(verifyPrivacyPin('4321', credential)).resolves.toBe(false);
+    expect(JSON.stringify(credential)).not.toContain('12345678');
+    await expect(verifyPrivacyPin('12345678', credential)).resolves.toBe(true);
+    await expect(verifyPrivacyPin('87654321', credential)).resolves.toBe(false);
+    await expect(createPrivacyCredential('1234567')).rejects.toThrow(
+      'PIN must contain 8 to 12 digits',
+    );
   });
 
   it('rejects corrupted credentials without throwing', async () => {
-    const credential = await createPrivacyCredential('1234');
+    const credential = await createPrivacyCredential('12345678');
 
-    await expect(verifyPrivacyPin('1234', { ...credential, verifier: 'not-base64' })).resolves.toBe(
-      false,
-    );
+    await expect(
+      verifyPrivacyPin('12345678', { ...credential, verifier: 'not-base64' }),
+    ).resolves.toBe(false);
   });
 
   it('filters hidden books while privacy mode is locked', () => {
@@ -48,18 +51,18 @@ describe('privacyService', () => {
   });
 
   it('encrypts synced privacy data without exposing the PIN or hidden hashes', async () => {
-    const credential = await createPrivacyCredential('1234');
-    const envelope = await createEncryptedPrivacyEnvelope('1234', {
+    const credential = await createPrivacyCredential('12345678');
+    const envelope = await createEncryptedPrivacyEnvelope('12345678', {
       credential,
       hiddenBookHashes: ['private-book-hash'],
     });
 
-    expect(JSON.stringify(envelope)).not.toContain('1234');
+    expect(JSON.stringify(envelope)).not.toContain('12345678');
     expect(JSON.stringify(envelope)).not.toContain('private-book-hash');
-    await expect(decryptPrivacyEnvelope('1234', envelope)).resolves.toEqual({
+    await expect(decryptPrivacyEnvelope('12345678', envelope)).resolves.toEqual({
       credential,
       hiddenBookHashes: ['private-book-hash'],
     });
-    await expect(decryptPrivacyEnvelope('0000', envelope)).rejects.toThrow();
+    await expect(decryptPrivacyEnvelope('00000000', envelope)).rejects.toThrow();
   });
 });

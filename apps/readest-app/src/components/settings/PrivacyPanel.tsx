@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 import { useTranslation } from '@/hooks/useTranslation';
-import { isValidPrivacyPin } from '@/services/privacyService';
+import { isValidPrivacyPin, MIN_PRIVACY_PIN_LENGTH } from '@/services/privacyService';
 import { formatRecoveryKey, parseRecoveryKey } from '@/services/vaultCrypto';
 import { usePrivacyStore } from '@/store/privacyStore';
 import type { SettingsPanelPanelProp } from './SettingsDialog';
@@ -71,7 +71,7 @@ const PinInput = ({
             aria-label={label}
             aria-invalid={!!error}
             aria-describedby={error ? `${id}-error` : undefined}
-            placeholder={_('4-12 digits')}
+            placeholder={_('8-12 digits')}
             className='!min-w-0 !max-w-none flex-1 !pe-2 font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal hover:!bg-transparent focus:!bg-transparent'
             onChange={(event) => onChange(event.target.value.replace(/\D/g, '').slice(0, 12))}
             onKeyDownCapture={(event) => {
@@ -195,11 +195,11 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
   const savePin = async () => {
     if (busy) return;
     if (hasPin && !isValidPrivacyPin(currentPin)) {
-      showPinError('current', _('PIN must contain 4 to 12 digits'));
+      showPinError('current', _('PIN must contain 8 to 12 digits'));
       return;
     }
     if (!isValidPrivacyPin(nextPin)) {
-      showPinError('next', _('PIN must contain 4 to 12 digits'));
+      showPinError('next', _('PIN must contain 8 to 12 digits'));
       return;
     }
     if (nextPin !== confirmPin) {
@@ -272,7 +272,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
       return;
     }
     if (!isValidPrivacyPin(recoveryPin)) {
-      setRecoveryError(_('PIN must contain 4 to 12 digits'));
+      setRecoveryError(_('PIN must contain 8 to 12 digits'));
       return;
     }
     setBusy(true);
@@ -296,7 +296,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
   const unlockPrivacyMode = async () => {
     if (busy) return;
     if (!isValidPrivacyPin(currentPin)) {
-      showPinError('current', _('PIN must contain 4 to 12 digits'));
+      showPinError('current', _('PIN must contain 8 to 12 digits'));
       return;
     }
     setBusy(true);
@@ -339,7 +339,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
                 ? isUnlocked
                   ? _('{{count}} hidden book(s)', { count: hiddenBookHashes.length })
                   : _('Hidden books are not shown while privacy mode is locked')
-                : _('Use a numeric PIN with 4 to 12 digits')
+                : _('Use a numeric PIN with 8 to 12 digits')
           }
         >
           {hasPin ? <ShieldCheck className='h-5 w-5' /> : <Lock className='h-5 w-5 opacity-60' />}
@@ -361,7 +361,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
               <button
                 type='button'
                 className='btn btn-contrast btn-sm'
-                disabled={busy || currentPin.length < 4}
+                disabled={busy || currentPin.length < MIN_PRIVACY_PIN_LENGTH}
                 onClick={() => void unlockPrivacyMode()}
               >
                 <ShieldCheck className='h-4 w-4' />
@@ -455,7 +455,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
             <button
               type='button'
               className='btn btn-ghost btn-sm text-error eink-bordered'
-              disabled={busy || currentPin.length < 4}
+              disabled={busy || currentPin.length < MIN_PRIVACY_PIN_LENGTH}
               onClick={() => void disablePrivacyMode()}
             >
               <Trash2 className='h-4 w-4' />
@@ -556,7 +556,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
                     pattern='[0-9]*'
                     maxLength={12}
                     value={recoveryPin}
-                    placeholder={_('4-12 digits')}
+                    placeholder={_('8-12 digits')}
                     aria-label={_('Replacement PIN')}
                     disabled={busy}
                     className='w-48 !max-w-[60%] !pe-2 font-mono tracking-widest'
@@ -576,7 +576,9 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
                   <button
                     type='button'
                     className='btn btn-contrast btn-sm'
-                    disabled={busy || !recoveryInput.trim() || recoveryPin.length < 4}
+                    disabled={
+                      busy || !recoveryInput.trim() || recoveryPin.length < MIN_PRIVACY_PIN_LENGTH
+                    }
                     onClick={() => void handleRecoverWithKey()}
                   >
                     {_('Reset PIN')}
