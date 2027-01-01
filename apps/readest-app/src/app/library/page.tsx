@@ -47,6 +47,7 @@ import { useThemeStore } from '@/store/themeStore';
 import { useTransferStore } from '@/store/transferStore';
 import { ingestFile } from '@/services/ingestService';
 import { getAdminConsoleUrl, isAdminUser } from '@/services/backendEndpoint';
+import { migrateBookFromVault, migrateBookToVault } from '@/services/vaultMigration';
 import { eventDispatcher } from '@/utils/event';
 import { formatAuthors } from '@/utils/book';
 import { navigateToLogin, navigateToReader } from '@/utils/nav';
@@ -112,7 +113,7 @@ const LibraryPage = () => {
   const checkOpenWithBooks = useLibraryStore((state) => state.checkOpenWithBooks);
   const setCheckOpenWithBooks = useLibraryStore((state) => state.setCheckOpenWithBooks);
   const clearBookData = useBookDataStore((state) => state.clearBookData);
-  const { hasPin, isUnlocked, hiddenBookHashes, lock, hideBook, unhideBook } = usePrivacyStore();
+  const { hasPin, isUnlocked, hiddenBookHashes, lock, unhideBook } = usePrivacyStore();
   const { selectFiles } = useFileSelector(appService, _);
   const { pullLibrary, pushLibrary } = useBooksSync();
   const [query, setQuery] = useState('');
@@ -499,9 +500,9 @@ const LibraryPage = () => {
         uploadedAt: user ? null : book.uploadedAt,
       };
       await updateBook(envConfig, deletedBook);
+      await pushLibrary();
       if (hiddenBookHashes.includes(book.hash)) await unhideBook(book.hash);
       clearBookData(book.hash);
-      await pushLibrary();
       if (user) void refresh();
     } catch {
       notifyError(_('Failed to delete book'));
@@ -521,8 +522,11 @@ const LibraryPage = () => {
     const wasPrivate = privacy.hiddenBookHashes.includes(book.hash);
     setBusyBookHash(book.hash);
     try {
-      if (wasPrivate) await unhideBook(book.hash);
-      else await hideBook(book.hash);
+      if (wasPrivate) {
+        await migrateBookFromVault(book, { appService, isLoggedIn: Boolean(user) });
+      } else {
+        await migrateBookToVault(book, { appService, isLoggedIn: Boolean(user) });
+      }
       if (usePrivacyStore.getState().isBookHidden(book.hash) === wasPrivate) {
         notifyError(_('Failed to update book privacy'));
         return;

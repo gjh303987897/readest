@@ -40,6 +40,17 @@ import {
   resolveBookContentSource,
   type BookFileContentSource,
 } from './bookContent';
+import {
+  generateEncryptedCoverUrl,
+  getActiveVaultContext,
+  getVaultBookFilename,
+  isBookHiddenInPrivacy,
+  readEncryptedBookFile,
+  readEncryptedConfigText,
+  readEncryptedNav,
+  writeEncryptedConfigText,
+  writeEncryptedNav,
+} from './vaultLocal';
 
 export function buildBookLookupIndex(books: Book[], osPlatform?: OsPlatform): BookLookupIndex {
   const byHash = new Map<string, Book>();
@@ -208,6 +219,17 @@ export async function getCoverImageBlobUrl(ctx: CoverContext, book: Book): Promi
 }
 
 export async function generateCoverImageUrl(ctx: CoverContext, book: Book): Promise<string> {
+  if (isBookHiddenInPrivacy(book.hash)) {
+    const vault = await getActiveVaultContext(book.hash);
+    if (!vault) return '';
+    const encryptedUrl = await generateEncryptedCoverUrl(
+      ctx.fs,
+      book,
+      vault.vaultKey,
+      vault.cloudId,
+    );
+    if (encryptedUrl) return encryptedUrl;
+  }
   return ctx.appPlatform === 'web'
     ? await getCoverImageBlobUrl(ctx, book)
     : getCoverImageUrl(ctx, book);
@@ -677,10 +699,27 @@ export async function importBook(
 // --- Book Content & Config ---
 
 export async function isBookAvailable(fs: FileSystem, book: Book): Promise<boolean> {
+  if (isBookHiddenInPrivacy(book.hash)) {
+    const vault = await getActiveVaultContext(book.hash);
+    if (!vault) return false;
+    if (await fs.exists(getVaultBookFilename(vault.cloudId), 'Books')) return true;
+  }
   return (await resolveBookContentSource(fs, book)).kind !== 'missing';
 }
 
 export async function getBookFileSize(fs: FileSystem, book: Book): Promise<number | null> {
+  if (isBookHiddenInPrivacy(book.hash)) {
+    const vault = await getActiveVaultContext(book.hash);
+    if (!vault) return null;
+    const encPath = getVaultBookFilename(vault.cloudId);
+    if (await fs.exists(encPath, 'Books')) {
+      const file = await fs.openFile(encPath, 'Books');
+      const size = file.size;
+      const f = file as ClosableFile;
+      if (f && f.close) await f.close();
+      return size;
+    }
+  }
   const source = await resolveBookContentSource(fs, book);
   if (source.kind !== 'managed' && source.kind !== 'external') {
     return null;
@@ -709,6 +748,17 @@ async function openBookFileContent(
 }
 
 export async function loadBookContent(fs: FileSystem, book: Book): Promise<BookContent> {
+  if (isBookHiddenInPrivacy(book.hash)) {
+    const vault = await getActiveVaultContext(book.hash);
+    if (!vault) {
+      throw new BookFileNotFoundError();
+    }
+    const encPath = getVaultBookFilename(vault.cloudId);
+    if (await fs.exists(encPath, 'Books')) {
+      const file = await readEncryptedBookFile(fs, book, vault.vaultKey, vault.cloudId);
+      return { book, file };
+    }
+  }
   const { file } = await openBookFileContent(fs, book);
   return { book, file };
 }
@@ -726,6 +776,10 @@ export async function resolveNativeBookFilePath(
   resolveFilePath: (path: string, base: BaseDir) => Promise<string>,
   book: Book,
 ): Promise<string | null> {
+  if (isBookHiddenInPrivacy(book.hash)) {
+    // Hidden books are stored encrypted on disk and decrypted in memory only.
+    return null;
+  }
   try {
     const source = await resolveBookContentSource(fs, book);
     if (source.kind !== 'managed' && source.kind !== 'external') return null;
@@ -748,8 +802,21 @@ export async function loadBookConfig(
   };
   try {
     let str = '{}';
-    if (!book.cacheOnly && (await fs.exists(getConfigFilename(book), 'Books'))) {
-      str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
+    if (!book.cacheOnly) {
+      if (isBookHiddenInPrivacy(book.hash)) {
+        const vault = await getActiveVaultContext(book.hash);
+        if (!vault) {
+          return deserializeConfig('{}', globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
+        }
+        const decrypted = await readEncryptedConfigText(fs, vault.vaultKey, vault.cloudId);
+        if (decrypted !== null) {
+          str = decrypted;
+        } else if (await fs.exists(getConfigFilename(book), 'Books')) {
+          str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
+        }
+      } else if (await fs.exists(getConfigFilename(book), 'Books')) {
+        str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
+      }
     }
     return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
   } catch {
@@ -774,11 +841,23 @@ export async function saveBookConfig(
   } else {
     serializedConfig = serializeRawConfig(config);
   }
+  if (isBookHiddenInPrivacy(book.hash)) {
+    const vault = await getActiveVaultContext(book.hash);
+    if (!vault) return;
+    await writeEncryptedConfigText(fs, vault.vaultKey, vault.cloudId, serializedConfig);
+    return;
+  }
   await fs.writeFile(getConfigFilename(book), 'Books', serializedConfig);
 }
 
 export async function loadBookNav(fs: FileSystem, book: Book): Promise<BookNav | null> {
   try {
+    if (isBookHiddenInPrivacy(book.hash)) {
+      const vault = await getActiveVaultContext(book.hash);
+      if (!vault) return null;
+      const encryptedNav = await readEncryptedNav(fs, vault.vaultKey, vault.cloudId);
+      if (encryptedNav) return encryptedNav;
+    }
     const path = getBookNavFilename(book);
     if (!(await fs.exists(path, 'Books'))) return null;
     const str = (await fs.readFile(path, 'Books', 'text')) as string;
@@ -791,5 +870,11 @@ export async function loadBookNav(fs: FileSystem, book: Book): Promise<BookNav |
 }
 
 export async function saveBookNav(fs: FileSystem, book: Book, nav: BookNav): Promise<void> {
+  if (isBookHiddenInPrivacy(book.hash)) {
+    const vault = await getActiveVaultContext(book.hash);
+    if (!vault) return;
+    await writeEncryptedNav(fs, vault.vaultKey, vault.cloudId, nav);
+    return;
+  }
   await fs.writeFile(getBookNavFilename(book), 'Books', JSON.stringify(nav));
 }

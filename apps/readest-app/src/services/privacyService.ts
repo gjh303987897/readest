@@ -1,4 +1,5 @@
 import type { Book } from '@/types/book';
+import { isValidVaultKey } from '@/services/vaultCrypto';
 
 export interface PrivacyCredential {
   version: 1;
@@ -25,6 +26,7 @@ export interface EncryptedPrivacyEnvelope {
 export interface PrivacyPayload {
   credential: PrivacyCredential;
   hiddenBookHashes: string[];
+  vaultKey?: string;
 }
 
 const ITERATIONS = 210_000;
@@ -119,7 +121,8 @@ export const isPrivacyPayload = (value: unknown): value is PrivacyPayload => {
   return (
     isPrivacyCredential(payload.credential) &&
     Array.isArray(payload.hiddenBookHashes) &&
-    payload.hiddenBookHashes.every((hash) => typeof hash === 'string' && hash.length > 0)
+    payload.hiddenBookHashes.every((hash) => typeof hash === 'string' && hash.length > 0) &&
+    (payload.vaultKey === undefined || isValidVaultKey(payload.vaultKey))
   );
 };
 
@@ -211,6 +214,7 @@ export const decryptPrivacyEnvelopeWithKey = async (
   return {
     credential: payload.credential,
     hiddenBookHashes: [...new Set(payload.hiddenBookHashes)],
+    ...(payload.vaultKey ? { vaultKey: payload.vaultKey } : {}),
   };
 };
 

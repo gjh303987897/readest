@@ -18,6 +18,7 @@ export interface DBBook {
   metadata_updated_at?: string | null;
 
   metadata?: string | null;
+  encrypted_payload?: string | null;
   created_at?: string;
   updated_at?: string;
   deleted_at?: string | null;
@@ -31,6 +32,7 @@ export interface DBBookConfig {
   location?: string;
   progress?: string;
   view_settings?: string | null;
+  encrypted_payload?: string | null;
 
   created_at?: string;
   updated_at?: string;
@@ -52,6 +54,7 @@ export interface DBBookNote {
   note?: string;
   page?: number;
   global?: boolean;
+  encrypted_payload?: string | null;
 
   created_at?: string;
   updated_at?: string;

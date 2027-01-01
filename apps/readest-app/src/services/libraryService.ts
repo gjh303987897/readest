@@ -1,6 +1,8 @@
 import { FileSystem, SaveLibraryBooksOptions } from '@/types/system';
 import { Book } from '@/types/book';
 import { getLibraryFilename } from '@/utils/book';
+import { usePrivacyStore } from '@/store/privacyStore';
+import { loadVaultLibraryBooks, saveVaultLibraryBooks } from '@/services/vaultLocal';
 import { safeLoadJSON, safeSaveJSON } from './persistence';
 
 const COVER_CONCURRENCY = 20;
@@ -26,7 +28,12 @@ export async function loadLibraryBooks(
     await fs.createDir('', 'Books', true);
   }
 
-  const books = await safeLoadJSON<Book[]>(fs, libraryFilename, 'Books', []);
+  const publicBooks = await safeLoadJSON<Book[]>(fs, libraryFilename, 'Books', []);
+  const vaultBooks = await loadVaultLibraryBooks(fs);
+  const merged = new Map<string, Book>();
+  for (const book of publicBooks) merged.set(book.hash, book);
+  for (const book of vaultBooks) merged.set(book.hash, book);
+  const books = Array.from(merged.values());
 
   await processInBatches(books, COVER_CONCURRENCY, async (book) => {
     book.coverImageUrl = await generateCoverImageUrl(book);
@@ -41,14 +48,22 @@ export async function saveLibraryBooks(
   books: Book[],
   options?: SaveLibraryBooksOptions,
 ): Promise<void> {
+  const privacyState = usePrivacyStore.getState();
+  const hiddenHashes = new Set(privacyState?.hiddenBookHashes ?? []);
+  const hasVaultKey = Boolean(privacyState?.isUnlocked && privacyState?.vaultKey);
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const incoming = books.map(({ coverImageUrl, ...rest }) => rest);
+  const publicIncoming = incoming.filter((book) => !hiddenHashes.has(book.hash));
+  const hiddenIncoming = incoming.filter((book) => hiddenHashes.has(book.hash));
   const previous = pendingLibrarySaves.get(fs) ?? Promise.resolve();
   const saving = previous
     .catch(() => {})
     .then(async () => {
       if (options?.replace) {
-        await safeSaveJSON(fs, getLibraryFilename(), 'Books', incoming);
+        await safeSaveJSON(fs, getLibraryFilename(), 'Books', publicIncoming);
+        if (hasVaultKey) {
+          await saveVaultLibraryBooks(fs, hiddenIncoming, { replace: true });
+        }
         return;
       }
 
@@ -58,10 +73,14 @@ export async function saveLibraryBooks(
       // This stops a stale or partially-loaded in-memory library (e.g. the
       // cold-start "Open with" race) from wiping library.json. Deliberate removals
       // must go through `{ replace: true }`.
+      // Hidden books are always scrubbed from plaintext library.json and persisted
+      // inside vault_library.enc instead.
       const existing = await safeLoadJSON<Book[]>(fs, getLibraryFilename(), 'Books', []);
       const merged = new Map<string, Book>();
-      for (const book of existing) merged.set(book.hash, book);
-      for (const book of incoming) {
+      for (const book of existing) {
+        if (!hiddenHashes.has(book.hash)) merged.set(book.hash, book);
+      }
+      for (const book of publicIncoming) {
         const current = merged.get(book.hash);
         if (
           !current ||
@@ -72,6 +91,9 @@ export async function saveLibraryBooks(
         }
       }
       await safeSaveJSON(fs, getLibraryFilename(), 'Books', Array.from(merged.values()));
+      if (hasVaultKey) {
+        await saveVaultLibraryBooks(fs, hiddenIncoming);
+      }
     });
   pendingLibrarySaves.set(fs, saving);
   try {

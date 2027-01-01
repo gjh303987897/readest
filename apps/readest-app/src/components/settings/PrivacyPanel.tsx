@@ -1,8 +1,21 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
-import { CircleAlert, Eye, EyeOff, Fingerprint, Lock, ShieldCheck, Trash2 } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  Check,
+  ChevronDown,
+  CircleAlert,
+  Copy,
+  Eye,
+  EyeOff,
+  Fingerprint,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 
 import { useTranslation } from '@/hooks/useTranslation';
 import { isValidPrivacyPin } from '@/services/privacyService';
+import { formatRecoveryKey, parseRecoveryKey } from '@/services/vaultCrypto';
 import { usePrivacyStore } from '@/store/privacyStore';
 import type { SettingsPanelPanelProp } from './SettingsDialog';
 import { BoxedList, SettingsInput, SettingsRow, Tips } from './primitives';
@@ -111,8 +124,10 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
     isCloudUnlockRequired,
     hiddenBookHashes,
     biometricEnabled,
+    vaultKey,
     setPin,
     changePin,
+    resetPinWithRecoveryKey,
     removePin,
     unlock,
     unlockWithBiometric,
@@ -126,9 +141,24 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
   const [busy, setBusy] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [pinErrors, setPinErrors] = useState<Partial<Record<PinField, string>>>({});
+  const [showRecoveryKey, setShowRecoveryKey] = useState(false);
+  const [copiedRecoveryKey, setCopiedRecoveryKey] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryInput, setRecoveryInput] = useState('');
+  const [recoveryPin, setRecoveryPin] = useState('');
+  const [recoveryError, setRecoveryError] = useState('');
   const currentPinRef = useRef<HTMLInputElement>(null);
   const nextPinRef = useRef<HTMLInputElement>(null);
   const confirmPinRef = useRef<HTMLInputElement>(null);
+
+  const formattedRecoveryKey = useMemo(() => {
+    if (!vaultKey) return '';
+    try {
+      return formatRecoveryKey(vaultKey);
+    } catch {
+      return '';
+    }
+  }, [vaultKey]);
 
   const showPinError = (field: PinField, message: string) => {
     setStatus('');
@@ -196,6 +226,21 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
     if (busy) return;
     setBusy(true);
     try {
+      if (hiddenBookHashes.length > 0) {
+        const unlocked = isUnlocked && vaultKey ? true : await unlock(currentPin);
+        if (!unlocked) {
+          showPinError('current', _('Incorrect PIN'));
+          return;
+        }
+        const [{ default: envConfig }, { migrateAllBooksFromVault }] = await Promise.all([
+          import('@/services/environment'),
+          import('@/services/vaultMigration'),
+        ]);
+        const appService = await envConfig.getAppService().catch(() => null);
+        const isLoggedIn =
+          typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('token'));
+        await migrateAllBooksFromVault({ appService, isLoggedIn });
+      }
       const accepted = await removePin(currentPin);
       if (accepted) {
         setStatus(_('Privacy mode disabled'));
@@ -203,6 +248,46 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
       } else showPinError('current', _('Incorrect PIN'));
     } catch {
       setStatus(_('Failed to disable Privacy Mode'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyRecoveryKey = async () => {
+    if (!formattedRecoveryKey) return;
+    try {
+      await navigator.clipboard.writeText(formattedRecoveryKey);
+      setCopiedRecoveryKey(true);
+      setTimeout(() => setCopiedRecoveryKey(false), 2000);
+    } catch {
+      setStatus(_('Unable to copy recovery key'));
+    }
+  };
+
+  const handleRecoverWithKey = async () => {
+    if (busy || typeof resetPinWithRecoveryKey !== 'function') return;
+    setRecoveryError('');
+    if (!parseRecoveryKey(recoveryInput)) {
+      setRecoveryError(_('Invalid recovery key'));
+      return;
+    }
+    if (!isValidPrivacyPin(recoveryPin)) {
+      setRecoveryError(_('PIN must contain 4 to 12 digits'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const ok = await resetPinWithRecoveryKey(recoveryInput, recoveryPin);
+      if (ok) {
+        setRecoveryOpen(false);
+        setRecoveryInput('');
+        setRecoveryPin('');
+        setStatus(_('Privacy PIN reset with recovery key'));
+      } else {
+        setRecoveryError(_('Invalid recovery key'));
+      }
+    } catch {
+      setRecoveryError(_('Failed to reset privacy PIN'));
     } finally {
       setBusy(false);
     }
@@ -380,6 +465,129 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
         )}
       </BoxedList>
 
+      {hasPin && isUnlocked && formattedRecoveryKey && (
+        <BoxedList title={_('Encrypted Vault')}>
+          <SettingsRow
+            label={_('Recovery Key')}
+            description={_(
+              'Save this key offline to restore access to encrypted hidden books if you forget your PIN.',
+            )}
+          >
+            <div className='flex shrink-0 items-center gap-1.5'>
+              <button
+                type='button'
+                className='btn btn-ghost btn-sm eink-bordered'
+                onClick={() => setShowRecoveryKey((prev) => !prev)}
+              >
+                {showRecoveryKey ? (
+                  <EyeOff aria-hidden='true' className='h-4 w-4' />
+                ) : (
+                  <Eye aria-hidden='true' className='h-4 w-4' />
+                )}
+                <span>{showRecoveryKey ? _('Hide') : _('Reveal')}</span>
+              </button>
+              <button
+                type='button'
+                className='btn btn-ghost btn-sm eink-bordered'
+                onClick={() => void handleCopyRecoveryKey()}
+              >
+                {copiedRecoveryKey ? (
+                  <Check aria-hidden='true' className='h-4 w-4' />
+                ) : (
+                  <Copy aria-hidden='true' className='h-4 w-4' />
+                )}
+                <span>{copiedRecoveryKey ? _('Copied') : _('Copy')}</span>
+              </button>
+            </div>
+          </SettingsRow>
+          {showRecoveryKey && (
+            <div className='px-4 py-3'>
+              <code className='bg-base-200 eink-bordered block break-all rounded-md px-3 py-2 font-mono text-xs select-all'>
+                {formattedRecoveryKey}
+              </code>
+            </div>
+          )}
+        </BoxedList>
+      )}
+
+      {hasPin && !isUnlocked && typeof resetPinWithRecoveryKey === 'function' && (
+        <BoxedList title={_('Vault Recovery')}>
+          <div>
+            <button
+              type='button'
+              aria-expanded={recoveryOpen}
+              onClick={() => {
+                setRecoveryOpen((open) => !open);
+                setRecoveryError('');
+              }}
+              className='hover:bg-base-200/60 flex min-h-14 w-full items-center justify-between gap-3 px-4 text-start transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content/15'
+            >
+              <span className='flex min-w-0 items-center gap-2.5'>
+                <KeyRound aria-hidden='true' className='text-base-content/70 h-4 w-4 shrink-0' />
+                <span className='font-medium'>{_('Reset PIN with Recovery Key')}</span>
+              </span>
+              <ChevronDown
+                aria-hidden='true'
+                className={`text-base-content/50 h-4 w-4 shrink-0 transition-transform duration-150 ${recoveryOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {recoveryOpen && (
+              <div className='bg-base-200/35 border-base-200 space-y-2 border-t px-4 py-3'>
+                <SettingsRow label={_('Recovery Key')} className='!px-0'>
+                  <SettingsInput
+                    type='text'
+                    value={recoveryInput}
+                    autoComplete='off'
+                    spellCheck={false}
+                    placeholder='XXXXXXXX-XXXXXXXX-...'
+                    aria-label={_('Recovery Key')}
+                    disabled={busy}
+                    className='w-64 !max-w-[65%] !pe-2 font-mono text-xs'
+                    onChange={(event) => {
+                      setRecoveryInput(event.target.value);
+                      setRecoveryError('');
+                    }}
+                  />
+                </SettingsRow>
+                <SettingsRow label={_('Replacement PIN')} className='!px-0'>
+                  <SettingsInput
+                    type='password'
+                    inputMode='numeric'
+                    pattern='[0-9]*'
+                    maxLength={12}
+                    value={recoveryPin}
+                    placeholder={_('4-12 digits')}
+                    aria-label={_('Replacement PIN')}
+                    disabled={busy}
+                    className='w-48 !max-w-[60%] !pe-2 font-mono tracking-widest'
+                    onChange={(event) => {
+                      setRecoveryPin(event.target.value.replace(/\D/g, '').slice(0, 12));
+                      setRecoveryError('');
+                    }}
+                  />
+                </SettingsRow>
+                {recoveryError && (
+                  <p role='alert' className='text-error flex items-center gap-1.5 text-[0.85em]'>
+                    <CircleAlert aria-hidden='true' className='h-3.5 w-3.5 shrink-0' />
+                    <span>{recoveryError}</span>
+                  </p>
+                )}
+                <div className='flex justify-end gap-2 pt-1'>
+                  <button
+                    type='button'
+                    className='btn btn-contrast btn-sm'
+                    disabled={busy || !recoveryInput.trim() || recoveryPin.length < 4}
+                    onClick={() => void handleRecoverWithKey()}
+                  >
+                    {_('Reset PIN')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </BoxedList>
+      )}
+
       {status && (
         <p role='status' className='text-center text-sm'>
           {status}
@@ -387,7 +595,7 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
       )}
       <Tips>
         {_(
-          'Privacy settings sync as encrypted data after you sign in. Original book files are not encrypted or renamed.',
+          'Hidden books, covers, reading progress, bookmarks, and annotations are end-to-end encrypted on this device and in the cloud using your vault key.',
         )}
       </Tips>
     </div>

@@ -17,6 +17,16 @@ import { ClosableFile } from '@/utils/file';
 import { ProgressHandler } from '@/utils/transfer';
 import { CLOUD_BOOKS_SUBDIR } from './constants';
 import { isBookFileContentSource, resolveBookContentSource } from './bookContent';
+import {
+  getActiveVaultContext,
+  getVaultBookDir,
+  getVaultBookFilename,
+  getVaultCoverFilename,
+  isBookHiddenInPrivacy,
+  revokeHiddenCoverBlobUrl,
+  writeEncryptedBookBytes,
+  writeEncryptedCoverBytes,
+} from './vaultLocal';
 
 export async function deleteBook(
   fs: FileSystem,
@@ -25,7 +35,27 @@ export async function deleteBook(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
+  const isHidden = isBookHiddenInPrivacy(book.hash);
+  const vault = isHidden ? await getActiveVaultContext(book.hash) : null;
   if (deleteAction === 'local' || deleteAction === 'both' || deleteAction === 'purge') {
+    if (vault) {
+      revokeHiddenCoverBlobUrl(book.hash);
+      const encBook = getVaultBookFilename(vault.cloudId);
+      const encCover = getVaultCoverFilename(vault.cloudId);
+      if (deleteAction === 'purge') {
+        const dir = getVaultBookDir(vault.cloudId);
+        if (await fs.exists(dir, 'Books')) {
+          await fs.removeDir(dir, 'Books', true);
+        }
+      } else {
+        if (await fs.exists(encBook, 'Books')) {
+          await fs.removeFile(encBook, 'Books');
+        }
+        if (deleteAction === 'both' && (await fs.exists(encCover, 'Books'))) {
+          await fs.removeFile(encCover, 'Books');
+        }
+      }
+    }
     const source = await resolveBookContentSource(fs, book);
     // Only remove files Readest itself created. A 'managed' source lives under
     // our Books/<hash>/ dir (a copy we made on import), so it is ours to delete.
@@ -66,7 +96,9 @@ export async function deleteBook(
     }
   }
   if ((deleteAction === 'cloud' || deleteAction === 'both') && book.uploadedAt) {
-    const fps = [getRemoteBookFilename(book), getCoverFilename(book)];
+    const fps = vault
+      ? [getVaultBookFilename(vault.cloudId), getVaultCoverFilename(vault.cloudId)]
+      : [getRemoteBookFilename(book), getCoverFilename(book)];
     for (const fp of fps) {
       const cfp = `${CLOUD_BOOKS_SUBDIR}/${fp}`;
       try {
@@ -112,6 +144,83 @@ export async function uploadBook(
 ): Promise<void> {
   signal?.throwIfAborted();
   const completedFiles = { count: 0 };
+
+  if (isBookHiddenInPrivacy(book.hash)) {
+    const vault = await getActiveVaultContext(book.hash);
+    if (!vault) {
+      throw new Error('Unlock Privacy Mode to upload hidden books');
+    }
+    const encCoverPath = getVaultCoverFilename(vault.cloudId);
+    const encBookPath = getVaultBookFilename(vault.cloudId);
+
+    if (
+      !(await fs.exists(encCoverPath, 'Books')) &&
+      (await fs.exists(getCoverFilename(book), 'Books'))
+    ) {
+      const coverBuf = (await fs.readFile(
+        getCoverFilename(book),
+        'Books',
+        'binary',
+      )) as ArrayBuffer;
+      await writeEncryptedCoverBytes(fs, vault.cloudId, vault.vaultKey, new Uint8Array(coverBuf));
+    }
+    if (!(await fs.exists(encBookPath, 'Books'))) {
+      const plainSource = await resolveBookContentSource(fs, book);
+      if (!isBookFileContentSource(plainSource)) {
+        throw new Error('Book file not uploaded');
+      }
+      const fileobj = await fs.openFile(plainSource.path, plainSource.base);
+      try {
+        await writeEncryptedBookBytes(
+          fs,
+          vault.cloudId,
+          vault.vaultKey,
+          new Uint8Array(await fileobj.arrayBuffer()),
+        );
+      } finally {
+        const f = fileobj as ClosableFile;
+        if (f && f.close) await f.close();
+      }
+    }
+
+    const coverExist = await fs.exists(encCoverPath, 'Books');
+    const handleProgress = createProgressHandler(coverExist ? 2 : 1, completedFiles, onProgress);
+
+    if (coverExist) {
+      await uploadFileToCloud(
+        fs,
+        resolveFilePath,
+        encCoverPath,
+        `${CLOUD_BOOKS_SUBDIR}/${encCoverPath}`,
+        'Books',
+        handleProgress,
+        vault.cloudId,
+        signal,
+      );
+      completedFiles.count++;
+    }
+
+    await uploadFileToCloud(
+      fs,
+      resolveFilePath,
+      encBookPath,
+      `${CLOUD_BOOKS_SUBDIR}/${encBookPath}`,
+      'Books',
+      handleProgress,
+      vault.cloudId,
+      signal,
+    );
+    completedFiles.count++;
+
+    signal?.throwIfAborted();
+    book.deletedAt = null;
+    book.updatedAt = Date.now();
+    book.uploadedAt = Date.now();
+    book.downloadedAt = Date.now();
+    book.coverDownloadedAt = Date.now();
+    return;
+  }
+
   const coverExist = await fs.exists(getCoverFilename(book), 'Books');
 
   let bookSource = await resolveBookContentSource(fs, book);
@@ -190,23 +299,42 @@ export async function downloadBookCovers(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const booksLfps = new Map(
-    books.map((book) => {
-      const lfp = getCoverFilename(book);
-      return [lfp, book];
-    }),
-  );
-  const filePaths = books.map((book) => ({
-    lfp: getCoverFilename(book),
-    cfp: `${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`,
-  }));
+  const entries = (
+    await Promise.all(
+      books.map(async (book) => {
+        if (isBookHiddenInPrivacy(book.hash)) {
+          const vault = await getActiveVaultContext(book.hash);
+          if (!vault) return null;
+          const lfp = getVaultCoverFilename(vault.cloudId);
+          return {
+            book,
+            dir: getVaultBookDir(vault.cloudId),
+            lfp,
+            cfp: `${CLOUD_BOOKS_SUBDIR}/${lfp}`,
+          };
+        }
+        const lfp = getCoverFilename(book);
+        return {
+          book,
+          dir: getDir(book),
+          lfp,
+          cfp: `${CLOUD_BOOKS_SUBDIR}/${lfp}`,
+        };
+      }),
+    )
+  ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  if (entries.length === 0) return;
+
+  const booksLfps = new Map(entries.map((entry) => [entry.lfp, entry.book]));
+  const filePaths = entries.map((entry) => ({ lfp: entry.lfp, cfp: entry.cfp }));
   const downloadUrls = await batchGetDownloadUrls(filePaths, signal);
   signal?.throwIfAborted();
   await Promise.all(
-    books.map(async (book) => {
+    entries.map(async (entry) => {
       signal?.throwIfAborted();
-      if (!(await fs.exists(getDir(book), 'Books'))) {
-        await fs.createDir(getDir(book), 'Books');
+      if (!(await fs.exists(entry.dir, 'Books'))) {
+        await fs.createDir(entry.dir, 'Books');
       }
     }),
   );
@@ -244,9 +372,23 @@ export async function downloadBook(
   let bookCoverDownloaded = false;
   const completedFiles = { count: 0 };
   let toDownloadFpCount = 0;
-  const needDownCover = !(await fs.exists(getCoverFilename(book), 'Books')) || redownload;
-  const needDownBook =
-    (!onlyCover && !(await fs.exists(getLocalBookFilename(book), 'Books'))) || redownload;
+
+  const isHidden = isBookHiddenInPrivacy(book.hash);
+  const vault = isHidden ? await getActiveVaultContext(book.hash) : null;
+  if (isHidden && !vault) {
+    throw new Error('Unlock Privacy Mode to download hidden books');
+  }
+
+  const targetDir = vault ? getVaultBookDir(vault.cloudId) : getDir(book);
+  const coverLfp = vault ? getVaultCoverFilename(vault.cloudId) : getCoverFilename(book);
+  const coverCfp = `${CLOUD_BOOKS_SUBDIR}/${coverLfp}`;
+  const bookLfp = vault ? getVaultBookFilename(vault.cloudId) : getLocalBookFilename(book);
+  const bookCfp = vault
+    ? `${CLOUD_BOOKS_SUBDIR}/${getVaultBookFilename(vault.cloudId)}`
+    : `${CLOUD_BOOKS_SUBDIR}/${getRemoteBookFilename(book)}`;
+
+  const needDownCover = !(await fs.exists(coverLfp, 'Books')) || redownload;
+  const needDownBook = (!onlyCover && !(await fs.exists(bookLfp, 'Books'))) || redownload;
   if (needDownCover) {
     toDownloadFpCount++;
   }
@@ -256,15 +398,20 @@ export async function downloadBook(
 
   const handleProgress = createProgressHandler(toDownloadFpCount, completedFiles, onProgress);
 
-  if (!(await fs.exists(getDir(book), 'Books'))) {
-    await fs.createDir(getDir(book), 'Books');
+  if (!(await fs.exists(targetDir, 'Books'))) {
+    await fs.createDir(targetDir, 'Books');
   }
 
   try {
     if (needDownCover) {
-      const lfp = getCoverFilename(book);
-      const cfp = `${CLOUD_BOOKS_SUBDIR}/${lfp}`;
-      await downloadCloudFile(appService, localBooksDir, lfp, cfp, handleProgress, signal);
+      await downloadCloudFile(
+        appService,
+        localBooksDir,
+        coverLfp,
+        coverCfp,
+        handleProgress,
+        signal,
+      );
       bookCoverDownloaded = true;
     }
   } catch (error) {
@@ -278,10 +425,8 @@ export async function downloadBook(
   }
 
   if (needDownBook) {
-    const lfp = getLocalBookFilename(book);
-    const cfp = `${CLOUD_BOOKS_SUBDIR}/${getRemoteBookFilename(book)}`;
-    await downloadCloudFile(appService, localBooksDir, lfp, cfp, handleProgress, signal);
-    const localFullpath = `${localBooksDir}/${lfp}`;
+    await downloadCloudFile(appService, localBooksDir, bookLfp, bookCfp, handleProgress, signal);
+    const localFullpath = `${localBooksDir}/${bookLfp}`;
     bookDownloaded = await fs.exists(localFullpath, 'None');
     completedFiles.count++;
   }

@@ -4,6 +4,8 @@ import { getAccessToken } from '@/utils/access';
 import { fetchWithTimeout, getResponseError } from '@/utils/fetch';
 import { getStoredBackendConnection } from '@/services/backendEndpoint';
 import { getRuntimeConfig } from '@/services/runtimeConfig';
+import { getActiveVaultContext, isBookHiddenInPrivacy } from '@/services/vaultLocal';
+import { decryptSyncResult, prepareSyncPayloadForPush } from '@/services/vaultSync';
 
 const getSyncEndpoint = () => getAPIBaseUrl() + '/sync';
 
@@ -42,8 +44,19 @@ export class SyncClient {
     const token = await getAccessToken();
     if (!token) throw new Error('Not authenticated');
 
+    let queryBook = book ?? '';
+    let queryMetaHash = metaHash ?? '';
+    if (book && isBookHiddenInPrivacy(book)) {
+      const vault = await getActiveVaultContext(book);
+      if (!vault) {
+        return { books: [], configs: [], notes: [] };
+      }
+      queryBook = vault.cloudId;
+      queryMetaHash = '';
+    }
+
     const limitParam = limit && limit > 0 ? `&limit=${encodeURIComponent(limit)}` : '';
-    const url = `${getSyncEndpoint()}?since=${encodeURIComponent(since)}&type=${type ?? ''}&book=${encodeURIComponent(book ?? '')}&meta_hash=${encodeURIComponent(metaHash ?? '')}${limitParam}`;
+    const url = `${getSyncEndpoint()}?since=${encodeURIComponent(since)}&type=${type ?? ''}&book=${encodeURIComponent(queryBook)}&meta_hash=${encodeURIComponent(queryMetaHash)}${limitParam}`;
     const res = await fetchWithTimeout(
       url,
       {
@@ -58,7 +71,8 @@ export class SyncClient {
       throw await getResponseError(res);
     }
 
-    return res.json();
+    const rawResult = (await res.json()) as SyncResult;
+    return decryptSyncResult(rawResult);
   }
 
   /**
@@ -69,6 +83,7 @@ export class SyncClient {
     const token = await getAccessToken();
     if (!token) throw new Error('Not authenticated');
 
+    const preparedPayload = await prepareSyncPayloadForPush(payload);
     const stored = getStoredBackendConnection();
     const runtime = getRuntimeConfig();
     const maxRecords = stored?.syncMaxRecords ?? runtime?.syncMaxRecords ?? 1000;
@@ -83,13 +98,14 @@ export class SyncClient {
       const flush = async () => {
         if (!records.length) return;
         const response = await this.pushBatch(prefix + records.join(',') + ']}', token);
-        result.books!.push(...(response.books ?? []));
-        result.configs!.push(...(response.configs ?? []));
-        result.notes!.push(...(response.notes ?? []));
+        const decrypted = await decryptSyncResult(response);
+        result.books!.push(...(decrypted.books ?? []));
+        result.configs!.push(...(decrypted.configs ?? []));
+        result.notes!.push(...(decrypted.notes ?? []));
         records = [];
         bytes = overhead;
       };
-      for (const record of payload[type] ?? []) {
+      for (const record of preparedPayload[type] ?? []) {
         const json = JSON.stringify(record);
         const size = encoder.encode(json).length;
         if (overhead + size > maxBytes)

@@ -14,6 +14,8 @@ import { initializePrivacyStore, usePrivacyStore } from '@/store/privacyStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { useSettingsStore } from '@/store/settingsStore';
+import { revokeAllHiddenCoverBlobUrls } from '@/services/vaultLocal';
+import { hydrateVaultOnUnlock } from '@/services/vaultMigration';
 import { useSafeAreaInsets } from '@/hooks/useSafeAreaInsets';
 import { useSettingsSync } from '@/hooks/useSettingsSync';
 import { usePrivacySync } from '@/hooks/usePrivacySync';
@@ -55,9 +57,18 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   useEffect(() => {
     const cleanupPrivacyStore = initializePrivacyStore();
     const unsubscribe = usePrivacyStore.subscribe((state, previous) => {
+      const vaultUnlocked =
+        state.isUnlocked && !!state.vaultKey && (!previous.isUnlocked || !previous.vaultKey);
+      if (vaultUnlocked && appService) {
+        const isLoggedIn =
+          typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('token'));
+        void hydrateVaultOnUnlock(appService, isLoggedIn);
+      }
+
       const cloudLockActivated = state.isCloudUnlockRequired && !previous.isCloudUnlockRequired;
       const privacyModeLocked = !state.isUnlocked && previous.isUnlocked;
       if (!cloudLockActivated && !privacyModeLocked) return;
+      revokeAllHiddenCoverBlobUrls();
       if (cloudLockActivated) {
         useBookDataStore.setState({ booksData: {} });
         useSidebarStore.setState({ searchNavStates: {}, searchStatuses: {} });
@@ -82,7 +93,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
       unsubscribe();
       cleanupPrivacyStore();
     };
-  }, []);
+  }, [appService]);
 
   useEffect(() => {
     const handleLanguageChanged = (language: string) => {

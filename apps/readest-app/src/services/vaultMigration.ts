@@ -1,0 +1,502 @@
+import { EXTS } from '@/libs/document';
+import { SyncClient } from '@/libs/sync';
+import {
+  decryptVaultBytes,
+  decryptVaultJson,
+  deriveHiddenCloudId,
+  encryptVaultBytes,
+  encryptVaultJson,
+} from '@/services/vaultCrypto';
+import {
+  getVaultBookDir,
+  getVaultBookFilename,
+  getVaultConfigFilename,
+  getVaultCoverFilename,
+  getVaultNavFilename,
+  revokeHiddenCoverBlobUrl,
+} from '@/services/vaultLocal';
+import {
+  decryptSyncBookRecord,
+  drainPendingEncryptedBooks,
+  purgeCloudBookData,
+} from '@/services/vaultSync';
+import { useLibraryStore } from '@/store/libraryStore';
+import { usePrivacyStore } from '@/store/privacyStore';
+import type { Book, BookConfig } from '@/types/book';
+import type { AppService } from '@/types/system';
+import {
+  getBookNavFilename,
+  getConfigFilename,
+  getCoverFilename,
+  getDir,
+  getLocalBookFilename,
+} from '@/utils/book';
+import { mergeBookRecords } from '@/utils/bookOrganization';
+import { ClosableFile } from '@/utils/file';
+import { isContentURI, isValidURL } from '@/utils/misc';
+import { transformBookFromDB, transformBookmarkToBookNote } from '@/utils/transform';
+
+const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer =>
+  bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+
+const hasFullFs = (appService: AppService | null | undefined): appService is AppService =>
+  Boolean(
+    appService &&
+      typeof appService.exists === 'function' &&
+      typeof appService.readFile === 'function' &&
+      typeof appService.writeFile === 'function' &&
+      typeof appService.createDir === 'function' &&
+      typeof appService.deleteDir === 'function' &&
+      typeof appService.openFile === 'function',
+  );
+
+const findPlainBookSource = async (
+  appService: AppService,
+  book: Book,
+): Promise<{ path: string; base: 'Books' | 'None'; managed: boolean } | null> => {
+  const managed = getLocalBookFilename(book);
+  if (await appService.exists(managed, 'Books')) {
+    return { path: managed, base: 'Books', managed: true };
+  }
+  if (book.filePath && !isValidURL(book.filePath)) {
+    if (isContentURI(book.filePath) || (await appService.exists(book.filePath, 'None'))) {
+      return { path: book.filePath, base: 'None', managed: false };
+    }
+  }
+  try {
+    const dir = getDir(book);
+    if (await appService.exists(dir, 'Books')) {
+      const files = await appService.readDirectory(dir, 'Books');
+      const match = files.find((item) => item.path.endsWith(`.${EXTS[book.format]}`));
+      if (match) {
+        return { path: `${dir}/${match.path}`, base: 'Books', managed: true };
+      }
+    }
+  } catch {
+    // Ignore missing directory.
+  }
+  return null;
+};
+
+const syncMigratedBookRecord = async (
+  book: Book,
+  rawConfigJson: string | null,
+  isLoggedIn: boolean,
+): Promise<boolean> => {
+  if (!isLoggedIn) return true;
+  try {
+    const syncClient = new SyncClient();
+    const { filePath: _fp, altFilePaths: _alt, coverImageUrl: _cov, ...cleanBook } = book;
+    const bookPush = await syncClient.pushChanges({ books: [cleanBook] });
+    if (!bookPush) return false;
+
+    if (rawConfigJson) {
+      try {
+        const parsed = JSON.parse(rawConfigJson) as Partial<BookConfig>;
+        const configToPush: Partial<BookConfig> = {
+          bookHash: book.hash,
+          metaHash: book.metaHash,
+          location: parsed.location,
+          progress: parsed.progress,
+          viewSettings: parsed.viewSettings,
+          updatedAt: parsed.updatedAt ?? Date.now(),
+        };
+        const notesToPush = [
+          ...(parsed.bookmarks ?? []).map((bookmark) =>
+            transformBookmarkToBookNote(bookmark, book.hash, book.metaHash),
+          ),
+          ...(parsed.annotations ?? []).map((annotation) => ({
+            ...annotation,
+            bookHash: book.hash,
+            metaHash: annotation.metaHash ?? book.metaHash,
+            type: 'annotation' as const,
+          })),
+        ];
+        if (configToPush.location || configToPush.progress || configToPush.viewSettings) {
+          await syncClient.pushChanges({ configs: [configToPush] });
+        }
+        if (notesToPush.length > 0) {
+          await syncClient.pushChanges({ notes: notesToPush });
+        }
+      } catch {
+        // Ignore unparseable config during migration.
+      }
+    }
+    return true;
+  } catch (error) {
+    console.warn('Failed to push migrated book sync data:', error);
+    return false;
+  }
+};
+
+export interface VaultMigrationOptions {
+  appService?: AppService | null;
+  isLoggedIn?: boolean;
+}
+
+/**
+ * Hides a book in Privacy Mode and encrypts all of its local and cloud artifacts
+ * (library entry, book binary, cover, config, nav, reading progress, bookmarks, annotations).
+ */
+export const migrateBookToVault = async (
+  book: Book,
+  options: VaultMigrationOptions = {},
+): Promise<boolean> => {
+  const { appService, isLoggedIn = false } = options;
+  const privacy = usePrivacyStore.getState();
+  await privacy.hideBook(book.hash);
+  if (!usePrivacyStore.getState().isBookHidden(book.hash)) {
+    return false;
+  }
+
+  const vaultKey = usePrivacyStore.getState().vaultKey;
+  if (!vaultKey || !hasFullFs(appService)) {
+    return true;
+  }
+
+  const cloudId = await deriveHiddenCloudId(vaultKey, book.hash);
+  const wasUploaded = Boolean(book.uploadedAt);
+  let rawConfigJson: string | null = null;
+  let migratedBook: Book = { ...book, updatedAt: Date.now() };
+
+  try {
+    await appService.createDir(getVaultBookDir(cloudId), 'Books', true);
+
+    const plainSource = await findPlainBookSource(appService, book);
+    if (plainSource && !(await appService.exists(getVaultBookFilename(cloudId), 'Books'))) {
+      const fileObj = await appService.openFile(plainSource.path, plainSource.base);
+      try {
+        const plainBytes = new Uint8Array(await fileObj.arrayBuffer());
+        const encrypted = await encryptVaultBytes(vaultKey, cloudId, 'book', plainBytes);
+        await appService.writeFile(
+          getVaultBookFilename(cloudId),
+          'Books',
+          toArrayBuffer(encrypted),
+        );
+        migratedBook = {
+          ...migratedBook,
+          filePath: undefined,
+          altFilePaths: undefined,
+          downloadedAt: migratedBook.downloadedAt ?? Date.now(),
+        };
+      } finally {
+        const closable = fileObj as ClosableFile;
+        if (closable?.close) await closable.close();
+      }
+    }
+
+    const plainCover = getCoverFilename(book);
+    if (
+      (await appService.exists(plainCover, 'Books')) &&
+      !(await appService.exists(getVaultCoverFilename(cloudId), 'Books'))
+    ) {
+      const coverBuf = (await appService.readFile(plainCover, 'Books', 'binary')) as ArrayBuffer;
+      const encryptedCover = await encryptVaultBytes(
+        vaultKey,
+        cloudId,
+        'cover',
+        new Uint8Array(coverBuf),
+      );
+      await appService.writeFile(
+        getVaultCoverFilename(cloudId),
+        'Books',
+        toArrayBuffer(encryptedCover),
+      );
+    }
+
+    const plainConfig = getConfigFilename(book);
+    if (await appService.exists(plainConfig, 'Books')) {
+      rawConfigJson = (await appService.readFile(plainConfig, 'Books', 'text')) as string;
+      const encryptedConfig = await encryptVaultJson(
+        vaultKey,
+        cloudId,
+        'local-config',
+        'config',
+        rawConfigJson,
+      );
+      await appService.writeFile(getVaultConfigFilename(cloudId), 'Books', encryptedConfig);
+    }
+
+    const plainNav = getBookNavFilename(book);
+    if (await appService.exists(plainNav, 'Books')) {
+      const rawNav = (await appService.readFile(plainNav, 'Books', 'text')) as string;
+      try {
+        const encryptedNav = await encryptVaultJson(
+          vaultKey,
+          cloudId,
+          'local-nav',
+          'nav',
+          JSON.parse(rawNav),
+        );
+        await appService.writeFile(getVaultNavFilename(cloudId), 'Books', encryptedNav);
+      } catch {
+        // Ignore corrupt nav cache.
+      }
+    }
+
+    // Scrub plaintext managed files and directory now that encrypted copies are safely on disk.
+    const plainDir = getDir(book);
+    if (plainDir !== cloudId) {
+      const staleFiles = [
+        plainSource?.managed ? plainSource.path : null,
+        plainCover,
+        plainConfig,
+        plainNav,
+      ].filter((path): path is string => Boolean(path));
+      for (const path of staleFiles) {
+        if (
+          typeof appService.deleteFile === 'function' &&
+          (await appService.exists(path, 'Books'))
+        ) {
+          await appService.deleteFile(path, 'Books').catch(() => {});
+        }
+      }
+      await appService.deleteDir(plainDir, 'Books', true).catch(() => {});
+    }
+
+    migratedBook.coverImageUrl = await appService.generateCoverImageUrl(migratedBook);
+
+    // Update store and persist: saveLibraryBooks automatically removes hidden books
+    // from plaintext library.json and stores them encrypted in vault_library.enc.
+    const currentLibrary = useLibraryStore.getState().library;
+    const nextLibrary = currentLibrary.map((item) =>
+      item.hash === book.hash ? migratedBook : item,
+    );
+    useLibraryStore.getState().setLibrary(nextLibrary);
+    await appService.saveLibraryBooks(nextLibrary);
+
+    if (isLoggedIn) {
+      let filesReady = true;
+      if (wasUploaded && (await appService.exists(getVaultBookFilename(cloudId), 'Books'))) {
+        try {
+          await appService.uploadBook(migratedBook);
+        } catch (error) {
+          filesReady = false;
+          console.warn('Failed to upload encrypted copy during hide migration:', error);
+        }
+      }
+      const recordsSynced = await syncMigratedBookRecord(migratedBook, rawConfigJson, true);
+      if (filesReady && recordsSynced) {
+        // Permanently erase legacy plaintext records and files from the server.
+        await purgeCloudBookData(book.hash);
+      }
+    }
+  } catch (error) {
+    console.warn('Error during vault encryption migration:', error);
+  }
+
+  return true;
+};
+
+/**
+ * Unhides a book from Privacy Mode, decrypting its local artifacts and migrating
+ * cloud data back from its anonymous encrypted cloudId to its standard plaintext hash.
+ */
+export const migrateBookFromVault = async (
+  book: Book,
+  options: VaultMigrationOptions = {},
+): Promise<boolean> => {
+  const { appService, isLoggedIn = false } = options;
+  const vaultKey = usePrivacyStore.getState().vaultKey;
+  const cloudId = vaultKey ? await deriveHiddenCloudId(vaultKey, book.hash) : null;
+  const wasUploaded = Boolean(book.uploadedAt);
+  let rawConfigJson: string | null = null;
+
+  if (vaultKey && cloudId && hasFullFs(appService)) {
+    try {
+      await appService.createDir(getDir(book), 'Books', true);
+
+      const encBook = getVaultBookFilename(cloudId);
+      if (await appService.exists(encBook, 'Books')) {
+        const cipherBuf = (await appService.readFile(encBook, 'Books', 'binary')) as ArrayBuffer;
+        const plainBytes = await decryptVaultBytes(
+          vaultKey,
+          cloudId,
+          'book',
+          new Uint8Array(cipherBuf),
+        );
+        await appService.writeFile(getLocalBookFilename(book), 'Books', toArrayBuffer(plainBytes));
+      }
+
+      const encCover = getVaultCoverFilename(cloudId);
+      if (await appService.exists(encCover, 'Books')) {
+        const cipherBuf = (await appService.readFile(encCover, 'Books', 'binary')) as ArrayBuffer;
+        const plainCover = await decryptVaultBytes(
+          vaultKey,
+          cloudId,
+          'cover',
+          new Uint8Array(cipherBuf),
+        );
+        await appService.writeFile(getCoverFilename(book), 'Books', toArrayBuffer(plainCover));
+      }
+
+      const encConfig = getVaultConfigFilename(cloudId);
+      if (await appService.exists(encConfig, 'Books')) {
+        const cipherText = (await appService.readFile(encConfig, 'Books', 'text')) as string;
+        rawConfigJson = await decryptVaultJson<string>(
+          vaultKey,
+          cloudId,
+          'local-config',
+          'config',
+          cipherText,
+        );
+        await appService.writeFile(getConfigFilename(book), 'Books', rawConfigJson);
+      }
+
+      const encNav = getVaultNavFilename(cloudId);
+      if (await appService.exists(encNav, 'Books')) {
+        const cipherText = (await appService.readFile(encNav, 'Books', 'text')) as string;
+        const nav = await decryptVaultJson<unknown>(
+          vaultKey,
+          cloudId,
+          'local-nav',
+          'nav',
+          cipherText,
+        );
+        await appService.writeFile(getBookNavFilename(book), 'Books', JSON.stringify(nav));
+      }
+
+      revokeHiddenCoverBlobUrl(book.hash);
+      const vaultDir = getVaultBookDir(cloudId);
+      if (vaultDir !== getDir(book)) {
+        for (const path of [encBook, encCover, encConfig, encNav]) {
+          if (
+            typeof appService.deleteFile === 'function' &&
+            (await appService.exists(path, 'Books'))
+          ) {
+            await appService.deleteFile(path, 'Books').catch(() => {});
+          }
+        }
+        await appService.deleteDir(vaultDir, 'Books', true).catch(() => {});
+      }
+    } catch (error) {
+      console.warn('Error decrypting local vault files during unhide:', error);
+    }
+  }
+
+  await usePrivacyStore.getState().unhideBook(book.hash);
+  if (usePrivacyStore.getState().isBookHidden(book.hash)) {
+    return false;
+  }
+
+  if (hasFullFs(appService)) {
+    const unhiddenBook: Book = {
+      ...book,
+      updatedAt: Date.now(),
+      coverImageUrl: await appService.generateCoverImageUrl(book),
+    };
+    const currentLibrary = useLibraryStore.getState().library;
+    const nextLibrary = currentLibrary.map((item) =>
+      item.hash === book.hash ? unhiddenBook : item,
+    );
+    useLibraryStore.getState().setLibrary(nextLibrary);
+    await appService.saveLibraryBooks(nextLibrary);
+
+    if (isLoggedIn) {
+      let filesReady = true;
+      if (wasUploaded && (await appService.exists(getLocalBookFilename(unhiddenBook), 'Books'))) {
+        try {
+          await appService.uploadBook(unhiddenBook);
+        } catch (error) {
+          filesReady = false;
+          console.warn('Failed to upload plaintext copy during unhide migration:', error);
+        }
+      }
+      const recordsSynced = await syncMigratedBookRecord(unhiddenBook, rawConfigJson, true);
+      if (filesReady && recordsSynced && cloudId) {
+        await purgeCloudBookData(cloudId);
+      }
+    }
+  }
+
+  return true;
+};
+
+/**
+ * Decrypts and restores every currently hidden book back to normal storage
+ * before disabling Privacy Mode so no encrypted files are orphaned.
+ */
+export const migrateAllBooksFromVault = async (
+  options: VaultMigrationOptions = {},
+): Promise<void> => {
+  const { appService, isLoggedIn = false } = options;
+  const hiddenHashes = [...(usePrivacyStore.getState().hiddenBookHashes ?? [])];
+  if (hiddenHashes.length === 0) return;
+
+  if (appService && hasFullFs(appService)) {
+    await hydrateVaultOnUnlock(appService, isLoggedIn);
+  }
+  const libraryByHash = new Map(
+    useLibraryStore.getState().library.map((item) => [item.hash, item]),
+  );
+  for (const hash of hiddenHashes) {
+    const book = libraryByHash.get(hash);
+    if (book) {
+      await migrateBookFromVault(book, { appService, isLoggedIn });
+    }
+  }
+};
+
+/**
+ * Rehydrates encrypted local vault books and any encrypted cloud book records
+ * that arrived while Privacy Mode was locked, merging them into libraryStore.
+ */
+export const hydrateVaultOnUnlock = async (
+  appService: AppService | null | undefined,
+  isLoggedIn: boolean,
+): Promise<void> => {
+  const vaultKey = usePrivacyStore.getState().vaultKey;
+  if (!vaultKey || !appService || typeof appService.loadLibraryBooks !== 'function') return;
+
+  try {
+    const diskBooks = await appService.loadLibraryBooks();
+    const pendingEncrypted = drainPendingEncryptedBooks();
+    const decryptedCloudBooks: Book[] = [];
+
+    for (const raw of pendingEncrypted) {
+      const decrypted = await decryptSyncBookRecord(raw, vaultKey);
+      if (decrypted) {
+        decryptedCloudBooks.push(transformBookFromDB(decrypted));
+      }
+    }
+
+    if (
+      isLoggedIn &&
+      decryptedCloudBooks.length > 0 &&
+      typeof appService.downloadBookCovers === 'function'
+    ) {
+      const toDownload = decryptedCloudBooks.filter((book) => !book.deletedAt && book.uploadedAt);
+      if (toDownload.length > 0) {
+        await appService.downloadBookCovers(toDownload, false);
+      }
+      for (const book of decryptedCloudBooks) {
+        if (typeof appService.generateCoverImageUrl === 'function') {
+          book.coverImageUrl = await appService.generateCoverImageUrl(book);
+        }
+      }
+    }
+
+    const current = useLibraryStore.getState().library;
+    const byHash = new Map<string, Book>();
+    for (const book of current) byHash.set(book.hash, book);
+    for (const book of diskBooks) {
+      const existing = byHash.get(book.hash);
+      byHash.set(book.hash, existing ? mergeBookRecords(existing, book) : book);
+    }
+    for (const book of decryptedCloudBooks) {
+      const existing = byHash.get(book.hash);
+      byHash.set(
+        book.hash,
+        existing ? mergeBookRecords(existing, book) : { ...book, syncedAt: Date.now() },
+      );
+    }
+
+    const merged = Array.from(byHash.values());
+    useLibraryStore.getState().setLibrary(merged);
+    if (decryptedCloudBooks.length > 0 && typeof appService.saveLibraryBooks === 'function') {
+      await appService.saveLibraryBooks(merged);
+    }
+  } catch (error) {
+    console.warn('Failed to rehydrate encrypted vault books on unlock:', error);
+  }
+};

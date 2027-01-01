@@ -2187,5 +2187,18 @@
   "Failed to copy notes": "複製筆記失敗",
   "Admin": "管理員",
   "Admin Console": "管理主控台",
-  "Manage accounts, quotas, and backups": "管理帳號、儲存配額與雲端備份"
+  "Manage accounts, quotas, and backups": "管理帳號、儲存配額與雲端備份",
+  "Encrypted Vault": "端對端加密保險庫",
+  "Recovery Key": "復原金鑰",
+  "Save this key offline to restore access to encrypted hidden books if you forget your PIN.": "請將此金鑰離線妥善保存。忘記隱私 PIN 時，可用它恢復對加密隱藏書籍的存取。",
+  "Reveal": "顯示",
+  "Unable to copy recovery key": "無法複製復原金鑰",
+  "Vault Recovery": "保險庫復原",
+  "Reset PIN with Recovery Key": "使用復原金鑰重設 PIN",
+  "Replacement PIN": "新隱私 PIN",
+  "Invalid recovery key": "復原金鑰格式無效",
+  "Privacy PIN reset with recovery key": "已透過復原金鑰重設隱私 PIN",
+  "Failed to reset privacy PIN": "重設隱私 PIN 失敗",
+  "Reset PIN": "重設 PIN",
+  "Hidden books, covers, reading progress, bookmarks, and annotations are end-to-end encrypted on this device and in the cloud using your vault key.": "隱藏書籍的書目資訊、封面、電子書檔案、閱讀進度、書籤與批註均使用保險庫金鑰在本機與雲端進行端對端加密儲存。"
 }

@@ -243,14 +243,16 @@ export function useSync(bookKey?: string) {
     if (syncing) return;
     if (syncResult.books) {
       setSyncedBooks(
-        syncResult.books.map((book) => transformBookFromDB(book as unknown as DBBook)),
+        syncResult.books
+          .filter((book) => !(book as unknown as DBBook).encrypted_payload)
+          .map((book) => transformBookFromDB(book as unknown as DBBook)),
       );
     }
     if (syncResult.configs) {
       setSyncedConfigs(
-        syncResult.configs.map((config) =>
-          transformBookConfigFromDB(config as unknown as DBBookConfig),
-        ),
+        syncResult.configs
+          .filter((config) => !(config as unknown as DBBookConfig).encrypted_payload)
+          .map((config) => transformBookConfigFromDB(config as unknown as DBBookConfig)),
       );
     }
   }, [syncResult, syncing]);

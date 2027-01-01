@@ -3,15 +3,18 @@ import { create } from 'zustand';
 import {
   createPrivacyCredential,
   createUnlockedPrivacyEnvelope,
+  decryptPrivacyEnvelope,
   decryptPrivacyEnvelopeWithKey,
   type EncryptedPrivacyEnvelope,
   encryptPrivacyPayload,
   isEncryptedPrivacyEnvelope,
   isPrivacyCredential,
+  isValidPrivacyPin,
   type PrivacyCredential,
   unlockPrivacyEnvelope,
   verifyPrivacyPin,
 } from '@/services/privacyService';
+import { deriveHiddenCloudId, generateVaultKey, parseRecoveryKey } from '@/services/vaultCrypto';
 import { eventDispatcher } from '@/utils/event';
 
 const STORAGE_KEY = 'readest-privacy-mode-v1';
@@ -39,14 +42,21 @@ interface PrivacyState extends PersistedPrivacyState {
   isUnlocked: boolean;
   isCloudUnlockRequired: boolean;
   encryptionKey: CryptoKey | null;
+  vaultKey: string | null;
+  cloudIdByHash: Record<string, string>;
+  hashByCloudId: Record<string, string>;
   setPin: (pin: string) => Promise<void>;
   changePin: (currentPin: string, nextPin: string) => Promise<boolean>;
+  resetPinWithRecoveryKey: (recoveryKey: string, nextPin: string) => Promise<boolean>;
   removePin: (pin: string) => Promise<boolean>;
   unlock: (pin: string) => Promise<boolean>;
   unlockWithBiometric: () => Promise<boolean>;
   lock: () => void;
   hideBook: (hash: string) => Promise<void>;
   unhideBook: (hash: string) => Promise<void>;
+  registerHiddenBookHash: (hash: string) => Promise<void>;
+  getCloudId: (localBookHash: string) => Promise<string | null>;
+  resolveLocalHash: (cloudId: string) => string | null;
   isBookHidden: (hash: string) => boolean;
   canAccessBook: (hash: string) => boolean;
   getCloudRecord: () => PrivacyCloudRecord | null;
@@ -128,8 +138,32 @@ const persistedFields = (state: PrivacyState): PersistedPrivacyState => ({
 
 const persist = (state: PersistedPrivacyState) => {
   if (typeof localStorage === 'undefined') return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  // Never persist hiddenBookHashes in plaintext localStorage when an encrypted
+  // envelope holds them; hidden books also live exclusively in vault_library.enc.
+  const sanitized: PersistedPrivacyState = state.encryptedEnvelope
+    ? { ...state, hiddenBookHashes: [] }
+    : state;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
   localStorage.setItem(BIOMETRIC_ENABLED_KEY, state.biometricEnabled.toString());
+};
+
+const buildCloudIdMaps = async (
+  vaultKey: string | null,
+  hashes: string[],
+): Promise<{ cloudIdByHash: Record<string, string>; hashByCloudId: Record<string, string> }> => {
+  if (!vaultKey || hashes.length === 0) {
+    return { cloudIdByHash: {}, hashByCloudId: {} };
+  }
+  const cloudIdByHash: Record<string, string> = {};
+  const hashByCloudId: Record<string, string> = {};
+  await Promise.all(
+    hashes.map(async (hash) => {
+      const cloudId = await deriveHiddenCloudId(vaultKey, hash);
+      cloudIdByHash[hash] = cloudId;
+      hashByCloudId[cloudId] = hash;
+    }),
+  );
+  return { cloudIdByHash, hashByCloudId };
 };
 
 const nextUpdatedAt = (previous: number) => Math.max(Date.now(), previous + 1);
@@ -147,7 +181,13 @@ const notifyPrivacyLock = (
 const lockCurrentWindow = () => {
   const state = usePrivacyStore.getState();
   notifyPrivacyLock(state);
-  usePrivacyStore.setState({ isUnlocked: false, encryptionKey: null });
+  usePrivacyStore.setState({
+    isUnlocked: false,
+    encryptionKey: null,
+    vaultKey: null,
+    cloudIdByHash: {},
+    hashByCloudId: {},
+  });
 };
 
 const promoteCloudRecord = async (
@@ -158,6 +198,10 @@ const promoteCloudRecord = async (
   if (!record.envelope) return;
   const payload = await decryptPrivacyEnvelopeWithKey(record.envelope, key);
   const state = usePrivacyStore.getState();
+  const vaultKey = payload.vaultKey ?? state.vaultKey ?? null;
+  const maps = keepUnlocked
+    ? await buildCloudIdMaps(vaultKey, payload.hiddenBookHashes)
+    : { cloudIdByHash: {}, hashByCloudId: {} };
   const next: PersistedPrivacyState = {
     syncUserId: state.syncUserId,
     credential: payload.credential,
@@ -174,6 +218,8 @@ const promoteCloudRecord = async (
     isUnlocked: keepUnlocked,
     isCloudUnlockRequired: false,
     encryptionKey: keepUnlocked ? key : null,
+    vaultKey: keepUnlocked ? vaultKey : null,
+    ...maps,
   });
 };
 
@@ -184,14 +230,20 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
   isUnlocked: false,
   isCloudUnlockRequired: false,
   encryptionKey: null,
+  vaultKey: null,
+  cloudIdByHash: {},
+  hashByCloudId: {},
   setPin: async (pin) => {
     const state = get();
     const credential = await createPrivacyCredential(pin);
     const hiddenBookHashes = state.hiddenBookHashes;
+    const vaultKey = state.vaultKey ?? generateVaultKey();
     const { envelope, key } = await createUnlockedPrivacyEnvelope(pin, {
       credential,
       hiddenBookHashes,
+      vaultKey,
     });
+    const maps = await buildCloudIdMaps(vaultKey, hiddenBookHashes);
     const next: PersistedPrivacyState = {
       syncUserId: state.syncUserId,
       credential,
@@ -208,16 +260,30 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       isUnlocked: true,
       isCloudUnlockRequired: false,
       encryptionKey: key,
+      vaultKey,
+      ...maps,
     });
   },
   changePin: async (currentPin, nextPin) => {
     const state = get();
     if (!state.credential || !(await verifyPrivacyPin(currentPin, state.credential))) return false;
+    let vaultKey = state.vaultKey;
+    if (!vaultKey && state.encryptedEnvelope) {
+      try {
+        const existing = await decryptPrivacyEnvelope(currentPin, state.encryptedEnvelope);
+        vaultKey = existing.vaultKey ?? null;
+      } catch {
+        return false;
+      }
+    }
+    vaultKey ??= generateVaultKey();
     const credential = await createPrivacyCredential(nextPin);
     const { envelope, key } = await createUnlockedPrivacyEnvelope(nextPin, {
       credential,
       hiddenBookHashes: state.hiddenBookHashes,
+      vaultKey,
     });
+    const maps = await buildCloudIdMaps(vaultKey, state.hiddenBookHashes);
     const next: PersistedPrivacyState = {
       syncUserId: state.syncUserId,
       credential,
@@ -234,6 +300,40 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       isUnlocked: true,
       isCloudUnlockRequired: false,
       encryptionKey: key,
+      vaultKey,
+      ...maps,
+    });
+    return true;
+  },
+  resetPinWithRecoveryKey: async (recoveryKey, nextPin) => {
+    const parsedVaultKey = parseRecoveryKey(recoveryKey);
+    if (!parsedVaultKey || !isValidPrivacyPin(nextPin)) return false;
+    const state = get();
+    const credential = await createPrivacyCredential(nextPin);
+    const { envelope, key } = await createUnlockedPrivacyEnvelope(nextPin, {
+      credential,
+      hiddenBookHashes: state.hiddenBookHashes,
+      vaultKey: parsedVaultKey,
+    });
+    const maps = await buildCloudIdMaps(parsedVaultKey, state.hiddenBookHashes);
+    const next: PersistedPrivacyState = {
+      syncUserId: state.syncUserId,
+      credential,
+      hiddenBookHashes: state.hiddenBookHashes,
+      updatedAt: nextUpdatedAt(Math.max(state.updatedAt, state.pendingCloudRecord?.updatedAt ?? 0)),
+      encryptedEnvelope: envelope,
+      pendingCloudRecord: null,
+      biometricEnabled: state.biometricEnabled,
+    };
+    persist(next);
+    set({
+      ...next,
+      hasPin: true,
+      isUnlocked: true,
+      isCloudUnlockRequired: false,
+      encryptionKey: key,
+      vaultKey: parsedVaultKey,
+      ...maps,
     });
     return true;
   },
@@ -252,6 +352,9 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       isUnlocked: false,
       isCloudUnlockRequired: false,
       encryptionKey: null,
+      vaultKey: null,
+      cloudIdByHash: {},
+      hashByCloudId: {},
     });
     return true;
   },
@@ -263,12 +366,29 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
           pin,
           state.pendingCloudRecord.envelope,
         );
+        let vaultKey = payload.vaultKey;
+        let envelope = state.pendingCloudRecord.envelope;
+        let updatedAt = state.pendingCloudRecord.updatedAt;
+        if (!vaultKey) {
+          vaultKey = generateVaultKey();
+          envelope = await encryptPrivacyPayload(
+            {
+              credential: payload.credential,
+              hiddenBookHashes: payload.hiddenBookHashes,
+              vaultKey,
+            },
+            key,
+            envelope.kdf,
+          );
+          updatedAt = nextUpdatedAt(updatedAt);
+        }
+        const maps = await buildCloudIdMaps(vaultKey, payload.hiddenBookHashes);
         const next: PersistedPrivacyState = {
           syncUserId: state.syncUserId,
           credential: payload.credential,
           hiddenBookHashes: payload.hiddenBookHashes,
-          updatedAt: state.pendingCloudRecord.updatedAt,
-          encryptedEnvelope: state.pendingCloudRecord.envelope,
+          updatedAt,
+          encryptedEnvelope: envelope,
           pendingCloudRecord: null,
           biometricEnabled: state.biometricEnabled,
         };
@@ -279,28 +399,63 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
           isUnlocked: true,
           isCloudUnlockRequired: false,
           encryptionKey: key,
+          vaultKey,
+          ...maps,
         });
         return true;
       }
 
       if (!state.credential || !(await verifyPrivacyPin(pin, state.credential))) return false;
       if (state.encryptedEnvelope) {
-        const { key } = await unlockPrivacyEnvelope(pin, state.encryptedEnvelope);
-        set({ isUnlocked: true, encryptionKey: key });
+        const { payload, key } = await unlockPrivacyEnvelope(pin, state.encryptedEnvelope);
+        let vaultKey = payload.vaultKey;
+        let envelope = state.encryptedEnvelope;
+        let updatedAt = state.updatedAt;
+        if (!vaultKey) {
+          vaultKey = generateVaultKey();
+          envelope = await encryptPrivacyPayload(
+            {
+              credential: payload.credential,
+              hiddenBookHashes: payload.hiddenBookHashes,
+              vaultKey,
+            },
+            key,
+            envelope.kdf,
+          );
+          updatedAt = nextUpdatedAt(updatedAt);
+        }
+        const maps = await buildCloudIdMaps(vaultKey, payload.hiddenBookHashes);
+        const next: PersistedPrivacyState = {
+          ...persistedFields(state),
+          hiddenBookHashes: payload.hiddenBookHashes,
+          updatedAt,
+          encryptedEnvelope: envelope,
+        };
+        persist(next);
+        set({
+          ...next,
+          isUnlocked: true,
+          encryptionKey: key,
+          vaultKey,
+          ...maps,
+        });
         return true;
       }
 
+      const vaultKey = generateVaultKey();
       const { envelope, key } = await createUnlockedPrivacyEnvelope(pin, {
         credential: state.credential,
         hiddenBookHashes: state.hiddenBookHashes,
+        vaultKey,
       });
+      const maps = await buildCloudIdMaps(vaultKey, state.hiddenBookHashes);
       const next = {
         ...persistedFields(state),
         updatedAt: nextUpdatedAt(state.updatedAt),
         encryptedEnvelope: envelope,
       };
       persist(next);
-      set({ ...next, isUnlocked: true, encryptionKey: key });
+      set({ ...next, isUnlocked: true, encryptionKey: key, vaultKey, ...maps });
       return true;
     } catch {
       return false;
@@ -348,12 +503,14 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
     ) {
       return;
     }
+    const vaultKey = state.vaultKey ?? generateVaultKey();
     const hiddenBookHashes = [...state.hiddenBookHashes, hash];
     const envelope = await encryptPrivacyPayload(
-      { credential: state.credential, hiddenBookHashes },
+      { credential: state.credential, hiddenBookHashes, vaultKey },
       state.encryptionKey,
       state.encryptedEnvelope.kdf,
     );
+    const cloudId = await deriveHiddenCloudId(vaultKey, hash);
     const next = {
       ...persistedFields(state),
       hiddenBookHashes,
@@ -361,7 +518,12 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       encryptedEnvelope: envelope,
     };
     persist(next);
-    set(next);
+    set({
+      ...next,
+      vaultKey,
+      cloudIdByHash: { ...state.cloudIdByHash, [hash]: cloudId },
+      hashByCloudId: { ...state.hashByCloudId, [cloudId]: hash },
+    });
   },
   unhideBook: async (hash) => {
     const state = get();
@@ -376,10 +538,19 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
     const hiddenBookHashes = state.hiddenBookHashes.filter((item) => item !== hash);
     if (hiddenBookHashes.length === state.hiddenBookHashes.length) return;
     const envelope = await encryptPrivacyPayload(
-      { credential: state.credential, hiddenBookHashes },
+      {
+        credential: state.credential,
+        hiddenBookHashes,
+        ...(state.vaultKey ? { vaultKey: state.vaultKey } : {}),
+      },
       state.encryptionKey,
       state.encryptedEnvelope.kdf,
     );
+    const nextCloudIdByHash = { ...state.cloudIdByHash };
+    const removedCloudId = nextCloudIdByHash[hash];
+    delete nextCloudIdByHash[hash];
+    const nextHashByCloudId = { ...state.hashByCloudId };
+    if (removedCloudId) delete nextHashByCloudId[removedCloudId];
     const next = {
       ...persistedFields(state),
       hiddenBookHashes,
@@ -387,8 +558,39 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       encryptedEnvelope: envelope,
     };
     persist(next);
-    set(next);
+    set({
+      ...next,
+      cloudIdByHash: nextCloudIdByHash,
+      hashByCloudId: nextHashByCloudId,
+    });
   },
+  registerHiddenBookHash: async (hash) => {
+    const state = get();
+    if (!hash || state.hiddenBookHashes.includes(hash) || !state.vaultKey) return;
+    if (state.isUnlocked && state.credential && state.encryptionKey && state.encryptedEnvelope) {
+      await get().hideBook(hash);
+      return;
+    }
+    const cloudId = await deriveHiddenCloudId(state.vaultKey, hash);
+    set({
+      hiddenBookHashes: [...state.hiddenBookHashes, hash],
+      cloudIdByHash: { ...state.cloudIdByHash, [hash]: cloudId },
+      hashByCloudId: { ...state.hashByCloudId, [cloudId]: hash },
+    });
+  },
+  getCloudId: async (localBookHash) => {
+    const state = get();
+    if (!localBookHash || !state.vaultKey) return null;
+    const cached = state.cloudIdByHash[localBookHash];
+    if (cached) return cached;
+    const cloudId = await deriveHiddenCloudId(state.vaultKey, localBookHash);
+    set({
+      cloudIdByHash: { ...get().cloudIdByHash, [localBookHash]: cloudId },
+      hashByCloudId: { ...get().hashByCloudId, [cloudId]: localBookHash },
+    });
+    return cloudId;
+  },
+  resolveLocalHash: (cloudId) => get().hashByCloudId[cloudId.toLowerCase()] ?? null,
   isBookHidden: (hash) => get().hiddenBookHashes.includes(hash),
   canAccessBook: (hash) =>
     !get().isCloudUnlockRequired && (get().isUnlocked || !get().hiddenBookHashes.includes(hash)),
@@ -417,6 +619,9 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       isUnlocked: false,
       isCloudUnlockRequired: false,
       encryptionKey: null,
+      vaultKey: null,
+      cloudIdByHash: {},
+      hashByCloudId: {},
     });
   },
   applyCloudRecord: async (record) => {
@@ -439,6 +644,9 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
         isUnlocked: false,
         isCloudUnlockRequired: false,
         encryptionKey: null,
+        vaultKey: null,
+        cloudIdByHash: {},
+        hashByCloudId: {},
       });
       return;
     }
@@ -461,6 +669,9 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       isCloudUnlockRequired: true,
       hasPin: true,
       encryptionKey: null,
+      vaultKey: null,
+      cloudIdByHash: {},
+      hashByCloudId: {},
     });
   },
   setBiometricEnabled: (enabled) => {
@@ -479,6 +690,9 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       isUnlocked: false,
       isCloudUnlockRequired: !!persisted.pendingCloudRecord?.envelope,
       encryptionKey: null,
+      vaultKey: null,
+      cloudIdByHash: {},
+      hashByCloudId: {},
     });
   },
 }));

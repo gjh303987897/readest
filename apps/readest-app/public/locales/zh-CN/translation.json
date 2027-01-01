@@ -2189,5 +2189,18 @@
   "Failed to copy notes": "复制笔记失败",
   "Admin": "管理员",
   "Admin Console": "管理控制台",
-  "Manage accounts, quotas, and backups": "管理账号、存储配额与云端备份"
+  "Manage accounts, quotas, and backups": "管理账号、存储配额与云端备份",
+  "Encrypted Vault": "端到端加密保险库",
+  "Recovery Key": "恢复密钥",
+  "Save this key offline to restore access to encrypted hidden books if you forget your PIN.": "请将此密钥离线妥善保存。忘记隐私 PIN 时，可用它恢复对加密隐藏书籍的访问。",
+  "Reveal": "显示",
+  "Unable to copy recovery key": "无法复制恢复密钥",
+  "Vault Recovery": "保险库恢复",
+  "Reset PIN with Recovery Key": "使用恢复密钥重置 PIN",
+  "Replacement PIN": "新隐私 PIN",
+  "Invalid recovery key": "恢复密钥格式无效",
+  "Privacy PIN reset with recovery key": "已通过恢复密钥重置隐私 PIN",
+  "Failed to reset privacy PIN": "重置隐私 PIN 失败",
+  "Reset PIN": "重置 PIN",
+  "Hidden books, covers, reading progress, bookmarks, and annotations are end-to-end encrypted on this device and in the cloud using your vault key.": "隐藏书籍的书目信息、封面、电子书文件、阅读进度、书签和批注均使用保险库密钥在本机和云端进行端到端加密存储。"
 }
