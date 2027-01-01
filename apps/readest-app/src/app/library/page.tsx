@@ -3,6 +3,7 @@
 import clsx from 'clsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   BookOpen,
   Check,
   CheckCircle2,
@@ -633,6 +634,15 @@ const LibraryPage = () => {
         </div>
 
         <div className='macos-toolbar-group exclude-title-bar-mousedown flex shrink-0 items-center gap-1 sm:gap-2'>
+          <button
+            type='button'
+            className='btn btn-ghost btn-square h-9 min-h-9 w-9'
+            title={_('Reading Statistics')}
+            aria-label={_('Reading Statistics')}
+            onClick={() => router.push('/stats')}
+          >
+            <BarChart3 className='h-4 w-4' />
+          </button>
           {hasPin && (
             <button
               type='button'
@@ -668,6 +678,12 @@ const LibraryPage = () => {
             }
           >
             <ul className='menu dropdown-content bg-base-100 eink-bordered z-50 w-56 rounded-lg border p-2 shadow'>
+              <MenuItem
+                transient
+                label={_('Reading Statistics')}
+                Icon={<BarChart3 className='h-4 w-4' />}
+                onClick={() => router.push('/stats')}
+              />
               {user && (
                 <MenuItem
                   transient

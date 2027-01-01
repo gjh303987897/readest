@@ -11,6 +11,7 @@ import { SyncProvider } from '@/context/SyncContext';
 import { useEnv } from '@/context/EnvContext';
 import { initSystemThemeListener, loadDataTheme } from '@/store/themeStore';
 import { initializePrivacyStore, usePrivacyStore } from '@/store/privacyStore';
+import { useReadingStatsStore } from '@/store/readingStatsStore';
 import { useSyncKeyStore } from '@/store/syncKeyStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSidebarStore } from '@/store/sidebarStore';
@@ -55,6 +56,10 @@ const SyncKeyBridge = () => {
         (previous.status !== 'unlocked' || previous.syncKey !== state.syncKey);
       if (unlockedNow && appService && user) {
         void hydrateVaultOnUnlock(appService, true);
+        void useReadingStatsStore
+          .getState()
+          .hydrateOnKeyUnlock()
+          .then(() => useReadingStatsStore.getState().syncWithCloud());
       }
     });
     return () => unsubscribe();
@@ -93,12 +98,14 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
         const isLoggedIn =
           typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('token'));
         void hydrateVaultOnUnlock(appService, isLoggedIn);
+        void useReadingStatsStore.getState().hydrateOnKeyUnlock();
       }
 
       const cloudLockActivated = state.isCloudUnlockRequired && !previous.isCloudUnlockRequired;
       const privacyModeLocked = !state.isUnlocked && previous.isUnlocked;
       if (!cloudLockActivated && !privacyModeLocked) return;
       useSyncKeyStore.getState().clearMemorySecrets();
+      useReadingStatsStore.getState().purgeHiddenFromMemory();
       revokeAllHiddenCoverBlobUrls();
       if (cloudLockActivated) {
         useBookDataStore.setState({ booksData: {} });

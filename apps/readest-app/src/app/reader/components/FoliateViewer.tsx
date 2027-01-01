@@ -19,6 +19,7 @@ import { useProgressSync } from '../hooks/useProgressSync';
 import { useBookmarkSync } from '../hooks/useBookmarkSync';
 import { useAnnotations } from '../hooks/useAnnotations';
 import { useProgressAutoSave } from '../hooks/useProgressAutoSave';
+import { useReadingStatsTracker } from '../hooks/useReadingStatsTracker';
 import { useOpdsProgressSync } from '../hooks/useOpdsProgressSync';
 import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -148,6 +149,7 @@ const FoliateViewer: React.FC<{
   useProgressSync(bookKey);
   useBookmarkSync(bookKey);
   useProgressAutoSave(bookKey);
+  useReadingStatsTracker(bookKey);
   useOpdsProgressSync(bookKey);
 
   // Coalesce setProgress writes within a single animation frame.

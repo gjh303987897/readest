@@ -9,6 +9,7 @@ export type VaultRecordType =
   | 'book'
   | 'config'
   | 'note'
+  | 'reading-stat'
   | 'local-library'
   | 'local-config'
   | 'local-nav';
@@ -143,6 +144,29 @@ export const deriveHiddenCloudId = async (
     'HMAC',
     hmacKey,
     toArrayBuffer(textEncoder.encode(`readest-vault-cloud-id-v1:${localBookHash.toLowerCase()}`)),
+  );
+  const bytes = new Uint8Array(sig).subarray(0, 16);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
+export const deriveReadingStatCloudId = async (
+  vaultKey: string,
+  bucketId: string,
+): Promise<string> => {
+  if (!isValidVaultKey(vaultKey) || !bucketId) {
+    throw new Error('Invalid key or reading stat bucket ID');
+  }
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(base64ToBytes(vaultKey)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign(
+    'HMAC',
+    hmacKey,
+    toArrayBuffer(textEncoder.encode(`readest-stat-id-v1:${bucketId.toLowerCase()}`)),
   );
   const bytes = new Uint8Array(sig).subarray(0, 16);
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
