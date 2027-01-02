@@ -24,13 +24,12 @@ import {
   formatRecoveryKey,
   parseAnyRecoveryKey,
 } from '@/services/vaultCrypto';
-import {
-  PRIVACY_AUTO_LOCK_OPTIONS,
-  usePrivacyStore,
-} from '@/store/privacyStore';
+import { usePrivacyStore } from '@/store/privacyStore';
 import { useSyncKeyStore } from '@/store/syncKeyStore';
 import type { SettingsPanelPanelProp } from './SettingsDialog';
 import { BoxedList, SettingsInput, SettingsRow, Tips } from './primitives';
+
+const AUTO_LOCK_MINUTE_OPTIONS = [0, 1, 5, 15, 30, 60] as const;
 
 type PinField = 'current' | 'next' | 'confirm';
 
@@ -134,8 +133,8 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
     isCloudUnlockRequired,
     hiddenBookHashes,
     biometricEnabled,
-    autoLockMinutes,
-    lockOnBackground,
+    autoLockMinutes = 15,
+    lockOnBackground = true,
     vaultKey,
     masterKey,
     setPin,
@@ -503,10 +502,10 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
               <select
                 aria-label={_('Auto-Lock After Inactivity')}
                 value={String(autoLockMinutes)}
-                onChange={(event) => setAutoLockMinutes(Number(event.target.value))}
+                onChange={(event) => setAutoLockMinutes?.(Number(event.target.value))}
                 className='select select-bordered select-sm bg-base-100 eink-bordered min-w-28 text-sm'
               >
-                {PRIVACY_AUTO_LOCK_OPTIONS.map((mins) => (
+                {AUTO_LOCK_MINUTE_OPTIONS.map((mins) => (
                   <option key={mins} value={String(mins)}>
                     {mins === 0
                       ? _('Never')
@@ -524,8 +523,8 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
               <input
                 type='checkbox'
                 className='toggle toggle-sm'
-                checked={lockOnBackground}
-                onChange={(event) => setLockOnBackground(event.target.checked)}
+                checked={Boolean(lockOnBackground)}
+                onChange={(event) => setLockOnBackground?.(event.target.checked)}
                 aria-label={_('Lock When Window Hidden')}
               />
             </SettingsRow>
