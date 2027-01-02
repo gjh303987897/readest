@@ -12,6 +12,7 @@ import {
   Cloud,
   CloudDownload,
   CloudUpload,
+  FileSearch,
   Folder,
   HardDrive,
   LibraryBig,
@@ -68,6 +69,7 @@ import PrivacyUnlockDialog from '@/components/PrivacyUnlockDialog';
 import OpdsDialog from './components/OpdsDialog';
 import OpdsServicePicker from './components/OpdsServicePicker';
 import OpdsBrowser from './components/OpdsBrowser';
+import LibraryFullTextSearchPanel from './components/LibraryFullTextSearchPanel';
 import { useOpdsBrowserStore } from '@/store/opdsBrowserStore';
 import { useOpdsReadingCacheStore } from '@/store/opdsReadingCacheStore';
 import { prepareOpdsReadingBook, OpdsSaveCancelledError } from '@/services/opdsReadingService';
@@ -129,6 +131,7 @@ const LibraryPage = () => {
   const { selectFiles } = useFileSelector(appService, _);
   const { pullLibrary, pushLibrary } = useBooksSync();
   const [query, setQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<'metadata' | 'fulltext'>('metadata');
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>('all');
   const [groupFilter, setGroupFilter] = useState('');
@@ -197,9 +200,16 @@ const LibraryPage = () => {
   useEffect(() => {
     if (!isUnlocked) {
       setQuery('');
+      setSearchScope('metadata');
       setIsSearchExpanded(false);
     }
   }, [isUnlocked]);
+
+  useEffect(() => {
+    if (!query.trim() && searchScope !== 'metadata') {
+      setSearchScope('metadata');
+    }
+  }, [query, searchScope]);
 
   useEffect(() => {
     if (!isSearchExpanded) return;
@@ -209,6 +219,7 @@ const LibraryPage = () => {
 
   const closeSearch = () => {
     setQuery('');
+    setSearchScope('metadata');
     setIsSearchExpanded(false);
     requestAnimationFrame(() => searchButtonRef.current?.focus());
   };
@@ -244,8 +255,7 @@ const LibraryPage = () => {
 
   const hasActiveFilters = statusFilter !== 'all' || groupFilter !== '' || tagFilter !== '';
 
-  const visibleBooks = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
+  const scopedBooks = useMemo(() => {
     return library.filter((book) => {
       if (statusFilter !== 'all' && getEffectiveReadingStatus(book) !== statusFilter) {
         return false;
@@ -261,10 +271,17 @@ const LibraryPage = () => {
         const target = tagFilter.toLocaleLowerCase();
         if (!normalizeTags(book.tags).some((tag) => tag.toLocaleLowerCase() === target)) {
           return false;
-        }
+         }
       }
-      if (!term) return true;
-      return [
+      return true;
+    });
+  }, [groupFilter, library, statusFilter, tagFilter]);
+
+  const visibleBooks = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase();
+    if (!term) return scopedBooks;
+    return scopedBooks.filter((book) =>
+      [
         book.title,
         formatAuthors(book.author, book.primaryLanguage),
         book.format,
@@ -272,9 +289,21 @@ const LibraryPage = () => {
         ...normalizeTags(book.tags),
       ]
         .filter(Boolean)
-        .some((value) => value!.toLocaleLowerCase().includes(term));
-    });
-  }, [groupFilter, library, query, statusFilter, tagFilter]);
+        .some((value) => value!.toLocaleLowerCase().includes(term)),
+    );
+  }, [query, scopedBooks]);
+
+  const handleOpenSearchMatch = (book: Book, cfi: string | null) => {
+    if (hiddenBookHashes.includes(book.hash) && (!isUnlocked || !vaultKey)) {
+      setPendingOpenHiddenBook(book);
+      setUnlockDialogOpen(true);
+      return;
+    }
+    const queryParams = cfi
+      ? `cfi=${encodeURIComponent(cfi)}&cfiBook=${encodeURIComponent(book.hash)}`
+      : undefined;
+    navigateToReader(router, [book.hash], queryParams);
+  };
 
   const handleSaveBookDetails = async (updatedBook: Book) => {
     await updateBook(envConfig, updatedBook);
@@ -1077,6 +1106,48 @@ const LibraryPage = () => {
             onReset={resetFilters}
           />
         )}
+        {libraryLoaded &&
+          !opdsLogin &&
+          library.length > 0 &&
+          query.trim().length > 0 &&
+          searchScope === 'metadata' && (
+            <div className='bg-base-100 border-base-200 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 sm:px-6'>
+              <div
+                role='tablist'
+                aria-label={_('Search Scope')}
+                className='bg-base-200/80 eink-bordered inline-flex items-center rounded-lg p-0.5'
+              >
+                <button
+                  type='button'
+                  role='tab'
+                  aria-selected={true}
+                  className='bg-base-100 text-base-content eink-bordered rounded-md px-2.5 py-1 text-xs font-medium'
+                >
+                  {_('Titles & Metadata ({{count}})', { count: String(visibleBooks.length) })}
+                </button>
+                <button
+                  type='button'
+                  role='tab'
+                  aria-selected={false}
+                  onClick={() => setSearchScope('fulltext')}
+                  className='text-base-content/70 hover:text-base-content inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors'
+                >
+                  <FileSearch aria-hidden='true' className='h-3.5 w-3.5' />
+                  <span>{_('Full-Text Search')}</span>
+                </button>
+              </div>
+              <button
+                type='button'
+                onClick={() => setSearchScope('fulltext')}
+                className='btn btn-ghost btn-xs eink-bordered gap-1.5'
+              >
+                <FileSearch aria-hidden='true' className='h-3.5 w-3.5' />
+                <span>
+                  {_('Search book contents ({{count}})', { count: String(scopedBooks.length) })}
+                </span>
+              </button>
+            </div>
+          )}
         {!libraryLoaded ? (
           <div className='flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center'>
             {libraryError ? (
@@ -1093,6 +1164,15 @@ const LibraryPage = () => {
           </div>
         ) : opdsLogin ? (
           <OpdsBrowser onChooseService={() => setOpdsPickerOpen(true)} onRead={readOpdsBook} />
+        ) : query.trim().length > 0 && searchScope === 'fulltext' ? (
+          <LibraryFullTextSearchPanel
+            query={query}
+            books={scopedBooks}
+            appService={appService}
+            metadataMatchCount={visibleBooks.length}
+            onBackToLibraryResults={() => setSearchScope('metadata')}
+            onOpenMatch={handleOpenSearchMatch}
+          />
         ) : visibleBooks.length === 0 ? (
           <div className='flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center'>
             <BookOpen className='h-10 w-10 opacity-40' />

@@ -26,6 +26,18 @@ import { eventDispatcher } from '@/utils/event';
 const STORAGE_KEY = 'readest-privacy-mode-v1';
 const LOCK_SIGNAL_KEY = 'readest-privacy-lock-signal';
 const BIOMETRIC_ENABLED_KEY = 'readest-privacy-biometric-enabled';
+const AUTO_LOCK_MINUTES_KEY = 'readest-privacy-auto-lock-minutes';
+const LOCK_ON_BACKGROUND_KEY = 'readest-privacy-lock-on-background';
+
+export const PRIVACY_AUTO_LOCK_OPTIONS = [0, 1, 5, 15, 30, 60] as const;
+export const DEFAULT_AUTO_LOCK_MINUTES = 15;
+export const DEFAULT_LOCK_ON_BACKGROUND = true;
+
+export const normalizeAutoLockMinutes = (value: unknown): number => {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.min(240, Math.max(1, Math.round(parsed)));
+};
 
 export interface PrivacyCloudRecord {
   envelope: EncryptedPrivacyEnvelope | null;
@@ -40,6 +52,8 @@ interface PersistedPrivacyState {
   encryptedEnvelope: EncryptedPrivacyEnvelope | null;
   pendingCloudRecord: PrivacyCloudRecord | null;
   biometricEnabled: boolean;
+  autoLockMinutes: number;
+  lockOnBackground: boolean;
 }
 
 export interface SetPinOptions {
@@ -77,6 +91,8 @@ interface PrivacyState extends PersistedPrivacyState {
   prepareSyncForUser: (userId: string) => void;
   applyCloudRecord: (record: PrivacyCloudRecord) => Promise<void>;
   setBiometricEnabled: (enabled: boolean) => void;
+  setAutoLockMinutes: (minutes: number) => void;
+  setLockOnBackground: (enabled: boolean) => void;
   hydrate: () => void;
 }
 
@@ -88,6 +104,8 @@ const emptyPersistedState = (): PersistedPrivacyState => ({
   encryptedEnvelope: null,
   pendingCloudRecord: null,
   biometricEnabled: false,
+  autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES,
+  lockOnBackground: DEFAULT_LOCK_ON_BACKGROUND,
 });
 
 const isPrivacyCloudRecord = (value: unknown): value is PrivacyCloudRecord => {
@@ -110,6 +128,20 @@ const readPersistedState = (): PersistedPrivacyState => {
     const credential = isPrivacyCredential(parsed.credential) ? parsed.credential : null;
     const biometricEnabledRaw = localStorage.getItem(BIOMETRIC_ENABLED_KEY);
     const biometricEnabled = biometricEnabledRaw === 'true';
+    const storedAutoLockRaw = localStorage.getItem(AUTO_LOCK_MINUTES_KEY);
+    const autoLockMinutes =
+      storedAutoLockRaw !== null
+        ? normalizeAutoLockMinutes(storedAutoLockRaw)
+        : parsed.autoLockMinutes !== undefined
+          ? normalizeAutoLockMinutes(parsed.autoLockMinutes)
+          : DEFAULT_AUTO_LOCK_MINUTES;
+    const storedLockOnBgRaw = localStorage.getItem(LOCK_ON_BACKGROUND_KEY);
+    const lockOnBackground =
+      storedLockOnBgRaw !== null
+        ? storedLockOnBgRaw === 'true'
+        : typeof parsed.lockOnBackground === 'boolean'
+          ? parsed.lockOnBackground
+          : DEFAULT_LOCK_ON_BACKGROUND;
     return {
       syncUserId: typeof parsed.syncUserId === 'string' ? parsed.syncUserId : null,
       credential,
@@ -134,6 +166,8 @@ const readPersistedState = (): PersistedPrivacyState => {
         ? parsed.pendingCloudRecord
         : null,
       biometricEnabled,
+      autoLockMinutes,
+      lockOnBackground,
     };
   } catch {
     return emptyPersistedState();
@@ -147,7 +181,9 @@ const persistedFields = (state: PrivacyState): PersistedPrivacyState => ({
   updatedAt: state.updatedAt,
   encryptedEnvelope: state.encryptedEnvelope,
   pendingCloudRecord: state.pendingCloudRecord,
-  biometricEnabled: state.biometricEnabled,
+  biometricEnabled: Boolean(state.biometricEnabled),
+  autoLockMinutes: normalizeAutoLockMinutes(state.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES),
+  lockOnBackground: state.lockOnBackground ?? DEFAULT_LOCK_ON_BACKGROUND,
 });
 
 const persist = (state: PersistedPrivacyState) => {
@@ -158,7 +194,15 @@ const persist = (state: PersistedPrivacyState) => {
     ? { ...state, hiddenBookHashes: [] }
     : state;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
-  localStorage.setItem(BIOMETRIC_ENABLED_KEY, state.biometricEnabled.toString());
+  localStorage.setItem(BIOMETRIC_ENABLED_KEY, Boolean(state.biometricEnabled).toString());
+  localStorage.setItem(
+    AUTO_LOCK_MINUTES_KEY,
+    String(normalizeAutoLockMinutes(state.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES)),
+  );
+  localStorage.setItem(
+    LOCK_ON_BACKGROUND_KEY,
+    Boolean(state.lockOnBackground ?? DEFAULT_LOCK_ON_BACKGROUND).toString(),
+  );
 };
 
 const buildCloudIdMaps = async (
@@ -219,13 +263,12 @@ const promoteCloudRecord = async (
     ? await buildCloudIdMaps(vaultKey, payload.hiddenBookHashes)
     : { cloudIdByHash: {}, hashByCloudId: {} };
   const next: PersistedPrivacyState = {
-    syncUserId: state.syncUserId,
+    ...persistedFields(state),
     credential: payload.credential,
     hiddenBookHashes: payload.hiddenBookHashes,
     updatedAt: record.updatedAt,
     encryptedEnvelope: record.envelope,
     pendingCloudRecord: null,
-    biometricEnabled: state.biometricEnabled,
   };
   persist(next);
   usePrivacyStore.setState({
@@ -281,13 +324,12 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
       ? await buildCloudIdMaps(vaultKey, hiddenBookHashes)
       : { cloudIdByHash: {}, hashByCloudId: {} };
     const next: PersistedPrivacyState = {
-      syncUserId: state.syncUserId,
+      ...persistedFields(state),
       credential,
       hiddenBookHashes,
       updatedAt: nextUpdatedAt(state.updatedAt),
       encryptedEnvelope: envelope,
       pendingCloudRecord: null,
-      biometricEnabled: state.biometricEnabled,
     };
     persist(next);
     set({
@@ -328,13 +370,12 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
     });
     const maps = await buildCloudIdMaps(vaultKey, state.hiddenBookHashes);
     const next: PersistedPrivacyState = {
-      syncUserId: state.syncUserId,
+      ...persistedFields(state),
       credential,
       hiddenBookHashes: state.hiddenBookHashes,
       updatedAt: nextUpdatedAt(state.updatedAt),
       encryptedEnvelope: envelope,
       pendingCloudRecord: null,
-      biometricEnabled: state.biometricEnabled,
     };
     persist(next);
     set({
@@ -365,13 +406,12 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
     });
     const maps = await buildCloudIdMaps(vaultKey, state.hiddenBookHashes);
     const next: PersistedPrivacyState = {
-      syncUserId: state.syncUserId,
+      ...persistedFields(state),
       credential,
       hiddenBookHashes: state.hiddenBookHashes,
       updatedAt: nextUpdatedAt(Math.max(state.updatedAt, state.pendingCloudRecord?.updatedAt ?? 0)),
       encryptedEnvelope: envelope,
       pendingCloudRecord: null,
-      biometricEnabled: state.biometricEnabled,
     };
     persist(next);
     set({
@@ -448,13 +488,12 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
         }
         const maps = await buildCloudIdMaps(vaultKey, payload.hiddenBookHashes);
         const next: PersistedPrivacyState = {
-          syncUserId: state.syncUserId,
+          ...persistedFields(state),
           credential: payload.credential,
           hiddenBookHashes: payload.hiddenBookHashes,
           updatedAt,
           encryptedEnvelope: envelope,
           pendingCloudRecord: null,
-          biometricEnabled: state.biometricEnabled,
         };
         persist(next);
         set({
@@ -759,6 +798,20 @@ export const usePrivacyStore = create<PrivacyState>((set, get) => ({
     persist(next);
     set({ biometricEnabled: enabled });
   },
+  setAutoLockMinutes: (minutes) => {
+    const normalized = normalizeAutoLockMinutes(minutes);
+    const state = get();
+    const next = { ...persistedFields(state), autoLockMinutes: normalized };
+    persist(next);
+    set({ autoLockMinutes: normalized });
+  },
+  setLockOnBackground: (enabled) => {
+    const normalized = Boolean(enabled);
+    const state = get();
+    const next = { ...persistedFields(state), lockOnBackground: normalized };
+    persist(next);
+    set({ lockOnBackground: normalized });
+  },
   hydrate: () => {
     const persisted = readPersistedState();
     notifyPrivacyLock(get(), persisted.hiddenBookHashes);
@@ -788,12 +841,101 @@ export const initializePrivacyStore = () => {
     }
   };
   const handleVisibility = () => {
-    if (document.visibilityState === 'hidden') lockCurrentWindow();
+    if (document.visibilityState === 'hidden') {
+      const current = usePrivacyStore.getState();
+      if (current.hasPin && current.isUnlocked && current.lockOnBackground) {
+        current.lock();
+      }
+    }
   };
+
+  let lastActivityAt = Date.now();
+  let lastMoveTrackedAt = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearIdleTimer = () => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const scheduleIdleCheck = () => {
+    clearIdleTimer();
+    const current = usePrivacyStore.getState();
+    if (!current.hasPin || !current.isUnlocked || current.autoLockMinutes <= 0) {
+      return;
+    }
+    const timeoutMs = current.autoLockMinutes * 60_000;
+    const elapsedMs = Math.max(0, Date.now() - lastActivityAt);
+    const remainingMs = timeoutMs - elapsedMs;
+    if (remainingMs <= 0) {
+      current.lock();
+      return;
+    }
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      const latest = usePrivacyStore.getState();
+      if (!latest.hasPin || !latest.isUnlocked || latest.autoLockMinutes <= 0) return;
+      const latestTimeoutMs = latest.autoLockMinutes * 60_000;
+      if (Date.now() - lastActivityAt >= latestTimeoutMs) {
+        latest.lock();
+      } else {
+        scheduleIdleCheck();
+      }
+    }, remainingMs);
+  };
+
+  const recordActivity = () => {
+    lastActivityAt = Date.now();
+    if (idleTimer === null) {
+      const current = usePrivacyStore.getState();
+      if (current.hasPin && current.isUnlocked && current.autoLockMinutes > 0) {
+        scheduleIdleCheck();
+      }
+    }
+  };
+
+  const handlePointerMove = () => {
+    const now = Date.now();
+    if (now - lastMoveTrackedAt >= 5_000) {
+      lastMoveTrackedAt = now;
+      recordActivity();
+    }
+  };
+
+  const unsubscribeAutoLock = usePrivacyStore.subscribe((state, prev) => {
+    if (
+      state.isUnlocked !== prev.isUnlocked ||
+      state.hasPin !== prev.hasPin ||
+      state.autoLockMinutes !== prev.autoLockMinutes
+    ) {
+      if (state.isUnlocked && !prev.isUnlocked) {
+        lastActivityAt = Date.now();
+      }
+      scheduleIdleCheck();
+    }
+  });
+  scheduleIdleCheck();
+
   window.addEventListener('storage', handleStorage);
   document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('pointerdown', recordActivity, { passive: true });
+  window.addEventListener('keydown', recordActivity, { passive: true });
+  window.addEventListener('wheel', recordActivity, { passive: true });
+  window.addEventListener('touchstart', recordActivity, { passive: true });
+  window.addEventListener('pointermove', handlePointerMove, { passive: true });
+  window.addEventListener('focus', recordActivity);
   return () => {
+    clearIdleTimer();
+    unsubscribeAutoLock();
     window.removeEventListener('storage', handleStorage);
     document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('pointerdown', recordActivity);
+    window.removeEventListener('keydown', recordActivity);
+    window.removeEventListener('wheel', recordActivity);
+    window.removeEventListener('touchstart', recordActivity);
+    window.removeEventListener('pointermove', handlePointerMove);
+    window.removeEventListener('focus', recordActivity);
   };
 };

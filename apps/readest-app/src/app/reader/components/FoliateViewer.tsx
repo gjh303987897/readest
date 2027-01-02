@@ -898,11 +898,30 @@ const FoliateViewer: React.FC<{
       }
       applyMarginAndGap();
 
-      const lastLocation = config.location;
-      if (lastLocation) {
-        await view.init({ lastLocation });
+      const urlParams =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const queryCfi = urlParams?.get('cfi')?.trim() || null;
+      const queryCfiBook = urlParams?.get('cfiBook')?.trim() || null;
+      const targetBookHash = bookKey.split('-')[0] ?? '';
+      const matchedJumpCfi =
+        queryCfi && (!queryCfiBook || queryCfiBook.toLowerCase() === targetBookHash.toLowerCase())
+          ? queryCfi
+          : null;
+      const initialLocation = matchedJumpCfi || config.location;
+      if (initialLocation) {
+        await view.init({ lastLocation: initialLocation });
       } else {
         await view.goToFraction(0);
+      }
+      if (matchedJumpCfi && typeof window !== 'undefined') {
+        try {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete('cfi');
+          cleanUrl.searchParams.delete('cfiBook');
+          window.history.replaceState(window.history.state, '', cleanUrl.toString());
+        } catch {
+          // Ignore malformed test URLs.
+        }
       }
       setViewInited(bookKey, true);
       syncOverlayerAnnotations();

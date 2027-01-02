@@ -24,7 +24,10 @@ import {
   formatRecoveryKey,
   parseAnyRecoveryKey,
 } from '@/services/vaultCrypto';
-import { usePrivacyStore } from '@/store/privacyStore';
+import {
+  PRIVACY_AUTO_LOCK_OPTIONS,
+  usePrivacyStore,
+} from '@/store/privacyStore';
 import { useSyncKeyStore } from '@/store/syncKeyStore';
 import type { SettingsPanelPanelProp } from './SettingsDialog';
 import { BoxedList, SettingsInput, SettingsRow, Tips } from './primitives';
@@ -131,6 +134,8 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
     isCloudUnlockRequired,
     hiddenBookHashes,
     biometricEnabled,
+    autoLockMinutes,
+    lockOnBackground,
     vaultKey,
     masterKey,
     setPin,
@@ -141,6 +146,8 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
     unlockWithBiometric,
     lock,
     setBiometricEnabled,
+    setAutoLockMinutes,
+    setLockOnBackground,
   } = usePrivacyStore();
   const [currentPin, setCurrentPin] = useState('');
   const [nextPin, setNextPin] = useState('');
@@ -484,6 +491,45 @@ const PrivacyPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => 
               {_('Lock')}
             </button>
           </SettingsRow>
+        )}
+        {hasPin && (
+          <>
+            <SettingsRow
+              label={_('Auto-Lock After Inactivity')}
+              description={_(
+                'Automatically lock Privacy Mode when no reading or input activity is detected.',
+              )}
+            >
+              <select
+                aria-label={_('Auto-Lock After Inactivity')}
+                value={String(autoLockMinutes)}
+                onChange={(event) => setAutoLockMinutes(Number(event.target.value))}
+                className='select select-bordered select-sm bg-base-100 eink-bordered min-w-28 text-sm'
+              >
+                {PRIVACY_AUTO_LOCK_OPTIONS.map((mins) => (
+                  <option key={mins} value={String(mins)}>
+                    {mins === 0
+                      ? _('Never')
+                      : _('{{count}} minute(s)', { count: String(mins) })}
+                  </option>
+                ))}
+              </select>
+            </SettingsRow>
+            <SettingsRow
+              label={_('Lock When Window Hidden')}
+              description={_(
+                'Immediately lock Privacy Mode when switching tabs or minimizing the window.',
+              )}
+            >
+              <input
+                type='checkbox'
+                className='toggle toggle-sm'
+                checked={lockOnBackground}
+                onChange={(event) => setLockOnBackground(event.target.checked)}
+                aria-label={_('Lock When Window Hidden')}
+              />
+            </SettingsRow>
+          </>
         )}
         {hasPin && biometricAvailable && (
           <SettingsRow

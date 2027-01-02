@@ -22,6 +22,7 @@ import {
   buildSearchIndexNodes,
   checkpointSearchIndex,
   completeSearchIndex,
+  getBookSearchDbPath,
   hashSearchToc,
   isSearchIndexFresh,
   loadSearchIndexCandidates,
@@ -34,6 +35,7 @@ import {
 } from './librarySearchIndex';
 import { hydrateBookNav, isBookNavCacheCurrent, type BookNav } from './nav';
 import { createLibrarySearchWorker } from './librarySearchWorker';
+import { getUnlockedVaultKey, isBookHiddenInPrivacy } from './vaultLocal';
 import * as CFI from 'foliate-js/epubcfi.js';
 import { TOCProgress } from 'foliate-js/progress.js';
 
@@ -348,6 +350,14 @@ export const createLibrarySearchSession = (appService: LibrarySearchAppService) 
   };
 
   const getIndexDb = (book: Book): Promise<DatabaseService | null> => {
+    if (isBookHiddenInPrivacy(book.hash)) {
+      const existing = indexDbs.get(book.hash);
+      if (existing) {
+        indexDbs.delete(book.hash);
+        void existing.then((db) => db?.close()).catch(() => {});
+      }
+      return Promise.resolve(null);
+    }
     const existing = indexDbs.get(book.hash);
     if (existing) {
       indexDbs.delete(book.hash);
@@ -586,17 +596,33 @@ export async function* searchLibraryBooks(
     let indexDb: DatabaseService | null = null;
     const ownsIndexDb = !options.session;
     try {
+      const isHiddenBook = isBookHiddenInPrivacy(book.hash);
+      if (isHiddenBook && !getUnlockedVaultKey()) {
+        skippedBooks++;
+        yield { type: 'book-skipped', book, reason: 'unavailable' };
+        continue;
+      }
+
       yield { type: 'book-started', book, bookIndex, totalBooks: books.length };
       const locale = book.primaryLanguage || 'en';
+
+      // Hidden privacy books must NEVER persist or read plaintext search.db on disk;
+      // proactively purge any stale pre-hide search.db and run purely in memory.
+      if (isHiddenBook) {
+        if (options.session) options.session.dropIndexDb(book);
+        await appService.deleteDatabase(getBookSearchDbPath(book.hash), 'Books').catch(() => {});
+      }
 
       // Opening (and thereby creating) a search.db is not free, so probe
       // cheaply first: a book with neither a local file nor an existing index
       // is skipped without touching the database layer at all.
       const localSize = await appService.getBookFileSize(book).catch(() => null);
       if (localSize == null) {
-        const hasIndex = await appService
-          .databaseExists(`${book.hash}/search.db`, 'Books')
-          .catch(() => false);
+        const hasIndex = isHiddenBook
+          ? false
+          : await appService
+              .databaseExists(getBookSearchDbPath(book.hash), 'Books')
+              .catch(() => false);
         if (!hasIndex) {
           skippedBooks++;
           yield { type: 'book-skipped', book, reason: 'unavailable' };
@@ -604,9 +630,11 @@ export async function* searchLibraryBooks(
         }
       }
 
-      indexDb = options.session
-        ? await options.session.getIndexDb(book)
-        : await openLibrarySearchDb(appService, book).catch(() => null);
+      indexDb = isHiddenBook
+        ? null
+        : options.session
+          ? await options.session.getIndexDb(book)
+          : await openLibrarySearchDb(appService, book).catch(() => null);
       const meta = indexDb ? await readSearchIndexMeta(indexDb).catch(() => null) : null;
 
       // Node trees follow the nav the reader shows (hydrateBookNav), which

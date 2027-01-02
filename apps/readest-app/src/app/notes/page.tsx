@@ -9,6 +9,8 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Highlighter,
   Lock,
   NotebookText,
@@ -73,6 +75,13 @@ export default function GlobalNotesPage() {
   const [notesOnly, setNotesOnly] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [discreetMode, setDiscreetMode] = useState(false);
+
+  useEffect(() => {
+    if (!privacyUnlocked) {
+      setDiscreetMode(false);
+    }
+  }, [privacyUnlocked]);
 
   const booksByHash = useMemo(() => {
     const map = new Map<string, Book>();
@@ -100,26 +109,37 @@ export default function GlobalNotesPage() {
     void loadNotes(false);
   }, [loadNotes, privacyUnlocked, vaultKey]);
 
+  const visibleItems = useMemo(
+    () => (!privacyUnlocked || discreetMode ? items.filter((item) => !item.isHidden) : items),
+    [discreetMode, items, privacyUnlocked],
+  );
+
+  useEffect(() => {
+    if (bookFilter && !visibleItems.some((item) => item.bookHash === bookFilter)) {
+      setBookFilter('');
+    }
+  }, [bookFilter, visibleItems]);
+
   const booksWithNotes = useMemo(() => {
     const map = new Map<string, { hash: string; title: string; count: number }>();
-    for (const item of items) {
+    for (const item of visibleItems) {
       const existing = map.get(item.bookHash);
       if (existing) existing.count += 1;
       else map.set(item.bookHash, { hash: item.bookHash, title: item.bookTitle, count: 1 });
     }
     return [...map.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
-  }, [items]);
+  }, [visibleItems]);
 
   const filtered = useMemo(
     () =>
-      filterGlobalNotes(items, {
+      filterGlobalNotes(visibleItems, {
         query,
         bookHash: bookFilter || undefined,
         kind: kindFilter,
         color: colorFilter,
         notesOnly,
       }),
-    [items, query, bookFilter, kindFilter, colorFilter, notesOnly],
+    [visibleItems, query, bookFilter, kindFilter, colorFilter, notesOnly],
   );
 
   const groupedByBook = useMemo(() => {
@@ -287,6 +307,28 @@ export default function GlobalNotesPage() {
         </div>
 
         <div className='flex shrink-0 items-center gap-1.5'>
+          {hasPin && privacyUnlocked && (
+            <button
+              type='button'
+              aria-pressed={discreetMode}
+              title={discreetMode ? _('Show Private Books') : _('Hide Private Books')}
+              aria-label={discreetMode ? _('Show Private Books') : _('Hide Private Books')}
+              onClick={() => setDiscreetMode((prev) => !prev)}
+              className={clsx(
+                'btn btn-ghost btn-sm eink-bordered h-8 min-h-8 gap-1.5 px-2.5',
+                discreetMode && 'bg-base-200 text-base-content font-medium',
+              )}
+            >
+              {discreetMode ? (
+                <EyeOff aria-hidden='true' className='h-3.5 w-3.5' />
+              ) : (
+                <Eye aria-hidden='true' className='h-3.5 w-3.5' />
+              )}
+              <span className='hidden md:inline'>
+                {discreetMode ? _('Private Hidden') : _('Hide Private')}
+              </span>
+            </button>
+          )}
           <button
             type='button'
             className='btn btn-ghost btn-sm eink-bordered gap-1.5'
@@ -468,6 +510,13 @@ export default function GlobalNotesPage() {
           {hasPin && !privacyUnlocked && (
             <p className='text-base-content/60 px-1 text-xs'>
               {_('Notes from hidden books are excluded while Privacy Mode is locked.')}
+            </p>
+          )}
+          {hasPin && privacyUnlocked && discreetMode && (
+            <p className='text-base-content/60 px-1 text-xs'>
+              {_(
+                'Private books are temporarily hidden on this page for discreet viewing or screenshots.',
+              )}
             </p>
           )}
 

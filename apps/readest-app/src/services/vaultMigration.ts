@@ -1,5 +1,6 @@
 import { EXTS } from '@/libs/document';
 import { SyncClient } from '@/libs/sync';
+import { getBookSearchDbPath } from '@/services/librarySearchIndex';
 import {
   decryptVaultBytes,
   decryptVaultJson,
@@ -157,6 +158,9 @@ export const migrateBookToVault = async (
   }
 
   await useReadingStatsStore.getState().migrateBookScope(book.hash, 'to-vault', { isLoggedIn });
+  if (appService && typeof appService.deleteDatabase === 'function') {
+    await appService.deleteDatabase(getBookSearchDbPath(book.hash), 'Books').catch(() => {});
+  }
 
   const vaultKey = usePrivacyStore.getState().vaultKey;
   if (!vaultKey || !hasFullFs(appService)) {
@@ -246,11 +250,15 @@ export const migrateBookToVault = async (
     // Scrub plaintext managed files and directory now that encrypted copies are safely on disk.
     const plainDir = getDir(book);
     if (plainDir !== cloudId) {
+      const searchDbPath = getBookSearchDbPath(book.hash);
       const staleFiles = [
         plainSource?.managed ? plainSource.path : null,
         plainCover,
         plainConfig,
         plainNav,
+        searchDbPath,
+        `${searchDbPath}-wal`,
+        `${searchDbPath}-shm`,
       ].filter((path): path is string => Boolean(path));
       for (const path of staleFiles) {
         if (

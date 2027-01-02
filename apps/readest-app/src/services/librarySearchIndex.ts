@@ -1,3 +1,4 @@
+import { isBookHiddenInPrivacy } from '@/services/vaultLocal';
 import type { Book } from '@/types/book';
 import type { DatabaseRow, DatabaseService } from '@/types/database';
 import type { AppService } from '@/types/system';
@@ -55,11 +56,19 @@ interface SectionRow extends DatabaseRow {
   text: string;
 }
 
+export const getBookSearchDbPath = (bookHash: string): string => `${bookHash}/search.db`;
+
 export const openLibrarySearchDb = (
   appService: IndexAppService,
   book: Book,
-): Promise<DatabaseService> =>
-  appService.openDatabase('library-search', `${book.hash}/search.db`, 'Books');
+): Promise<DatabaseService> => {
+  if (isBookHiddenInPrivacy(book.hash)) {
+    return Promise.reject(
+      new Error('Persistent search index is disabled for hidden privacy books'),
+    );
+  }
+  return appService.openDatabase('library-search', getBookSearchDbPath(book.hash), 'Books');
+};
 
 export const readSearchIndexMeta = async (db: DatabaseService): Promise<SearchIndexMeta | null> => {
   const rows = await db.select<MetaRow>(

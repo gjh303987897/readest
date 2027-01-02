@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Eye,
+  EyeOff,
   Flame,
   HardDrive,
   Lock,
@@ -129,6 +131,13 @@ export default function ReadingStatsPage() {
   const [clearingStats, setClearingStats] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalInput, setGoalInput] = useState('');
+  const [discreetMode, setDiscreetMode] = useState(false);
+
+  useEffect(() => {
+    if (!privacyUnlocked) {
+      setDiscreetMode(false);
+    }
+  }, [privacyUnlocked]);
 
   useEffect(() => {
     void hydrate().then(() => {
@@ -150,14 +159,15 @@ export default function ReadingStatsPage() {
     return map;
   }, [library]);
 
+  const excludeHiddenBooks = !privacyUnlocked || discreetMode;
   const visibleBuckets = useMemo(
     () =>
       Object.values(buckets).filter((bucket) =>
-        privacyUnlocked
-          ? isReadingStatBucketVisible(bucket)
-          : isReadingStatBucketVisible(bucket) && !isBookHiddenInPrivacy(bucket.bookHash),
+        excludeHiddenBooks
+          ? isReadingStatBucketVisible(bucket) && !isBookHiddenInPrivacy(bucket.bookHash)
+          : isReadingStatBucketVisible(bucket),
       ),
-    [buckets, privacyUnlocked],
+    [buckets, excludeHiddenBooks],
   );
 
   const summary = useMemo(
@@ -246,17 +256,17 @@ export default function ReadingStatsPage() {
   };
 
   const handleExport = (format: 'json' | 'csv') => {
-    const allBuckets = Object.values(buckets);
+    const exportBuckets = visibleBuckets;
     const dateStamp = formatLocalDateKey(new Date());
     if (format === 'json') {
       triggerDownload(
-        exportReadingStatsAsJson(allBuckets, booksByHash),
+        exportReadingStatsAsJson(exportBuckets, booksByHash),
         `readest-reading-stats-${dateStamp}.json`,
         'application/json;charset=utf-8',
       );
     } else {
       triggerDownload(
-        exportReadingStatsAsCsv(allBuckets, booksByHash),
+        exportReadingStatsAsCsv(exportBuckets, booksByHash),
         `readest-reading-stats-${dateStamp}.csv`,
         'text/csv;charset=utf-8',
       );
@@ -291,7 +301,7 @@ export default function ReadingStatsPage() {
     }
   };
 
-  const hasAnyStats = Object.values(buckets).some((b) => !b.deletedAt && b.durationSeconds > 0);
+  const hasAnyStats = visibleBuckets.length > 0;
   const ringRadius = 26;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringDashOffset =
@@ -343,6 +353,29 @@ export default function ReadingStatsPage() {
         </div>
 
         <div className='flex shrink-0 items-center gap-2'>
+          {hasPin && privacyUnlocked && (
+            <button
+              type='button'
+              aria-pressed={discreetMode}
+              title={discreetMode ? _('Show Private Books') : _('Hide Private Books')}
+              aria-label={discreetMode ? _('Show Private Books') : _('Hide Private Books')}
+              onClick={() => setDiscreetMode((prev) => !prev)}
+              className={clsx(
+                'btn btn-ghost btn-sm eink-bordered h-9 min-h-9 gap-1.5 px-2.5',
+                discreetMode && 'bg-base-200 text-base-content font-medium',
+              )}
+            >
+              {discreetMode ? (
+                <EyeOff aria-hidden='true' className='h-4 w-4' />
+              ) : (
+                <Eye aria-hidden='true' className='h-4 w-4' />
+              )}
+              <span className='hidden md:inline'>
+                {discreetMode ? _('Private Hidden') : _('Hide Private')}
+              </span>
+            </button>
+          )}
+
           <div
             role='radiogroup'
             aria-label={_('Time Range')}
@@ -931,6 +964,13 @@ export default function ReadingStatsPage() {
                   {hasPin && !privacyUnlocked && (
                     <p className='text-base-content/55 mt-1.5 text-xs'>
                       {_('Hidden books are excluded while Privacy Mode is locked.')}
+                    </p>
+                  )}
+                  {hasPin && privacyUnlocked && discreetMode && (
+                    <p className='text-base-content/55 mt-1.5 text-xs'>
+                      {_(
+                        'Private books are temporarily hidden on this page for discreet viewing or screenshots.',
+                      )}
                     </p>
                   )}
                   {lastSyncError && (
